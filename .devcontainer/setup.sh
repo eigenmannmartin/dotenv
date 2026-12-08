@@ -26,17 +26,15 @@ git config --global user.email "github@eigenmannmartin.ch"
 #    names first (the 1Password item title), and a lone key is taken as it is.
 #    DOTENV_GIT_AUTH (from dx, via devcontainer.json) picks SSH or HTTPS-with-gh-token
 #    for push; in SSH mode this also trusts github.com's host key.
-#    The repo's own copy is the fallback for when step 1 could not apply the dotfiles.
 _gs="$HOME/.local/bin/git-signing"
-[ -x "$_gs" ] || _gs="$(cd "$(dirname "$0")/.." && pwd)/home/dot_local/bin/executable_git-signing"
-if [ -f "$_gs" ] && bash "$_gs" setup --agent --force; then
+if [ -x "$_gs" ] && "$_gs" setup --agent --force; then
   echo "==> dotenv devcontainer: commit signing wired to the agent at $SSH_AUTH_SOCK."
 else
   echo "WARN: commit signing left off — no usable key in the agent at ${SSH_AUTH_SOCK:-?}."
   echo "      On the Mac: unlock 1Password. In a VM: run 'git-signing setup' there first."
   echo "      Then re-run: bash .devcontainer/setup.sh"
   # Auth is still worth wiring: an HTTPS push needs no key at all.
-  [ -f "$_gs" ] && bash "$_gs" auth || true
+  [ -x "$_gs" ] && "$_gs" auth || true
 fi
 
 echo "==> dotenv devcontainer ready. From the host, run repo commands with:  dx <cmd>   (e.g. dx git commit -m ...)"

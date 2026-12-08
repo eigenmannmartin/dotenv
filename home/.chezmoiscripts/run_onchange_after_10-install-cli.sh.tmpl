@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# dotenv: install dotenv-tools — the one binary behind vm, dx, secrets, git-signing,
+# dotenv-persist and dotenv-maint (chezmoi symlinks those names to it; source in cli/).
+#
+# Numbered 10 so it runs before the package script (whose `op` feature calls
+# `secrets install`) and before 40-persist-logins (which calls `dotenv-persist`).
+#
+# Re-runs when the source changes: the line below is the git tree of cli/ at HEAD, so
+# a `chezmoi update` that pulls new CLI code re-renders this script and runs it again.
+# cli tree: {{ output "git" "-C" .chezmoi.workingTree "rev-parse" "HEAD:cli" | trim }}
+set -u
+
+BIN="$HOME/.local/bin/dotenv-tools"
+SRC="{{ .chezmoi.workingTree }}/cli"
+ASSET="dotenv-tools-{{ .chezmoi.os }}-{{ .chezmoi.arch }}"
+URL="https://github.com/eigenmannmartin/dotenv/releases/download/cli-latest/$ASSET"
+mkdir -p "$(dirname "$BIN")"
+
+# Built from this checkout when a recent enough Go is around (go.mod states the
+# floor, and an older Go simply fails and falls through): the binary then matches
+# the source exactly, branches and local edits included. Otherwise the prebuilt one
+# from the rolling release that CI publishes from main — which is every fresh VM.
+if command -v go >/dev/null 2>&1 \
+   && (cd "$SRC" && go build -trimpath -ldflags "-s -w -X main.version=$(git -C "$SRC" rev-parse --short HEAD 2>/dev/null || echo src)" -o "$BIN.new" .) 2>/dev/null; then
+  mv -f "$BIN.new" "$BIN"
+  echo "==> dotenv-tools: built from $SRC"
+elif command -v curl >/dev/null 2>&1 && curl -fsSL --retry 3 -o "$BIN.new" "$URL"; then
+  chmod +x "$BIN.new"
+  mv -f "$BIN.new" "$BIN"
+  echo "==> dotenv-tools: installed $ASSET"
+else
+  rm -f "$BIN.new"
+  echo "WARN: could not install dotenv-tools — vm, dx, secrets, git-signing, dotenv-persist and"
+  echo "      dotenv-maint will not work until it is. Either install Go and run"
+  echo "      'chezmoi apply' again, or fetch it by hand:"
+  echo "        curl -fsSL -o $BIN $URL && chmod +x $BIN"
+fi
+exit 0

@@ -78,9 +78,27 @@ skips the matching installs. On macOS the same split applies via
 [`Brewfile.flutter`](Brewfile.flutter); the per-feature files
 are additive, so `Brewfile.dev` holds only what `dev` adds on top of `devlite`.
 
+## The tools: one Go binary
+
+`vm`, `dx`, `secrets`, `git-signing`, `dotenv-persist` and `dotenv-maint` are one
+program, [`cli/`](cli) — a Go binary installed as `~/.local/bin/dotenv-tools`, with
+those six names symlinked to it by chezmoi (it picks the command from the name it was
+started under; `dotenv-tools vm …` works too). They used to be six bash scripts; as
+one program they share their helpers, have unit tests (`go test ./cli`), and no longer
+have to stay inside what macOS's bash 3.2 can do. [`cisco-vpn`](#cisco-vpn-entra-id-sso-from-the-lima-vm)
+is still a script: it is mostly a conversation with openconnect and systemd.
+
+[`run_onchange_after_10-install-cli`](home/.chezmoiscripts/run_onchange_after_10-install-cli.sh.tmpl)
+installs it on every `chezmoi apply` that brings new CLI source: built from the
+checkout when Go ≥ 1.21 is on the box, otherwise downloaded from the rolling
+[`cli-latest`](https://github.com/eigenmannmartin/dotenv/releases/tag/cli-latest)
+release that [CI](.github/workflows/cli.yml) publishes from `main` (macOS and Linux,
+arm64 and amd64). To work on it: edit `cli/*.go`, `go test ./cli`, then
+`go build -o ~/.local/bin/dotenv-tools ./cli`.
+
 ## Lima VMs
 
-[`vm`](home/dot_local/bin/executable_vm) builds purpose-specific Lima VMs on the
+[`vm`](cli/vm.go) builds purpose-specific Lima VMs on the
 Mac, each bootstrapping this repo with the right feature set (Lima itself comes from
 the core [`Brewfile`](Brewfile)):
 
@@ -141,7 +159,7 @@ why the defaults start small.
   — which also installs whatever a feature gained since the box was built.
   `--system` adds an apt upgrade, `--clean` frees disk (apt caches, old journals,
   dangling docker layers, then `fstrim` so the sparse disk file on the Mac actually
-  gives the space back). It is [`dotenv-maint`](home/dot_local/bin/executable_dotenv-maint)
+  gives the space back). It is [`dotenv-maint`](cli/maint.go)
   in the guest, usable there directly. Security updates need none of this: Ubuntu's
   cloud images run unattended-upgrades on their own.
 - **`vm doctor`** prints a few lines per running VM: dotfiles revision and how far
@@ -225,7 +243,7 @@ with `vm shell hsg cisco-vpn heal`.
 ## Logins that survive a rebuild
 
 `vm new` mounts one small host directory and
-[`dotenv-persist`](home/dot_local/bin/executable_dotenv-persist) symlinks the
+[`dotenv-persist`](cli/persist.go) symlinks the
 credential files into it. **Which** directory is the `--logins` choice:
 
 | `--logins` | Store | Who sees it |
@@ -304,7 +322,7 @@ never going to work: the rewrite happens silently, long after any login.
 
 ## Git signing and auth
 
-[`git-signing`](home/dot_local/bin/executable_git-signing) wires SSH commit signing
+[`git-signing`](cli/signing.go) wires SSH commit signing
 and GitHub auth for wherever it runs. `vm new` runs it for you at the end of a build;
 by hand it is:
 
@@ -358,8 +376,7 @@ remains as the include-file alternative for the Mac.
 | `~/.config/{k9s,sofka,lazygit,gh-dash,direnv}` | k9s (blue skin + full logs), sofka (Macchiato skin), lazygit & gh-dash themes, direnv `use_op` secrets helper |
 | `~/.config/git/ignore` | global gitignore (git reads it with no config) — currently `.backlog/` |
 | `~/.config/dotenv/secrets.env` | `op://` references for [`secrets`](#secrets-into-env-vars-and-logins) — **created once, never overwritten** |
-| `~/.local/bin/{secrets,dotenv-persist}` | 1Password → env/logins, and logins kept across VM rebuilds |
-| `~/.local/bin/{git-signing,dotenv-maint}` | [commit signing + git auth](#git-signing-and-auth) per box; update / clean / status for a box |
+| `~/.local/bin/dotenv-tools` | [the Go binary](#the-tools-one-go-binary) behind `vm`, `dx`, `secrets`, `git-signing`, `dotenv-persist`, `dotenv-maint` (each a symlink to it) |
 | `~/.lima/_templates/dotenv.yaml` + `~/.local/bin/vm` | [Lima VMs](#lima-vms) — **host-only** |
 
 ## Per-project prompt badge
@@ -585,7 +602,7 @@ How it works:
   **`dx --rebuild`** recreates the container. (The isolated VM's local agent has a
   fixed path, so it does not have this problem.)
 - From the host, run repo commands through the **`dx`** wrapper
-  ([`~/.local/bin/dx`](home/dot_local/bin/executable_dx)): `dx git commit -m …`,
+  ([`~/.local/bin/dx`](cli/dx.go)): `dx git commit -m …`,
   `dx git push`, `dx npm test`. It brings the container up on first use and
   `devcontainer exec`s into it.
 - **Run signing commands in the foreground.** Signing/push pop a 1Password approval
@@ -826,7 +843,7 @@ live in `lua/plugins/` (e.g.
 
 ### Secrets into env vars and logins
 
-[`secrets`](home/dot_local/bin/executable_secrets) resolves `op://` references at the
+[`secrets`](cli/secrets.go) resolves `op://` references at the
 moment you need them — nothing is written to disk, nothing lingers in your shell:
 
 ```sh
