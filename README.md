@@ -99,7 +99,6 @@ vm rebuild work                         # delete + recreate with the options it 
 vm autostart work [on|off]              # start it when you log in to the Mac
 vm update --all [--system] [--clean]    # dotfiles (+ apt upgrade, + free disk) in every VM
 vm doctor                               # disk, pending updates, restart-needed, logins, signing
-vm prune                                # drop Lima's download cache
 ```
 
 ### Sizing
@@ -117,12 +116,10 @@ column across the features it has.
 | `ai` | 4 | 8 GiB | 60 GiB |
 | `docker` | 4 | 8 GiB | 80 GiB |
 
-`--cpus` / `--memory` / `--disk` win over the table, and rows in
-`~/.config/dotenv/vm-sizes` (`<feature> <cpus> <memory GiB> <disk GiB>`, e.g.
-`ai 6 12 80`) replace the built-in ones. Table values are capped to the Mac — never
-more cores than it has, never more than half its RAM; explicit flags are not second-
-guessed. The disk is sparse, so its size is a ceiling rather than an allocation, but
-it can never shrink — which is why the defaults start small.
+`--cpus` / `--memory` / `--disk` win over the table. Table values are capped to the
+Mac — never more cores than it has, never more than half its RAM. The disk is sparse,
+so its size is a ceiling rather than an allocation, but it can never shrink — which is
+why the defaults start small.
 
 `vm resize` stops the instance if it is running, edits its config, and starts it again
 — Lima only lets cpus/memory/disk change while the VM is down, and it has no way to
@@ -147,9 +144,9 @@ it can never shrink — which is why the defaults start small.
   gives the space back). It is [`dotenv-maint`](home/dot_local/bin/executable_dotenv-maint)
   in the guest, usable there directly. Security updates need none of this: Ubuntu's
   cloud images run unattended-upgrades on their own.
-- **`vm doctor`** prints one screen per running VM: dotfiles revision and how far
-  behind, disk, memory, upgradable packages, whether a restart is pending, which login
-  store it uses, whether an SSH agent is forwarded, and whether signing is on.
+- **`vm doctor`** prints a few lines per running VM: dotfiles revision and how far
+  behind, disk, upgradable packages, whether a restart is pending, which login store
+  it uses, whether an SSH agent is forwarded, and whether signing is on.
 
 `--profile` and `--features` may each be repeated and/or comma-separated; everything
 unions together, de-duplicates, and is emitted in a fixed order, so `k8s vpn` and
@@ -316,7 +313,7 @@ git-signing setup                 # pick the mode for this box and wire it
 git-signing setup --agent work    # sign with the agent key whose name matches "work"
 git-signing setup --local         # sign with a key that lives on this box
 git-signing auth [--ssh|--https]  # only the push/pull half
-git-signing status | off | on
+git-signing status
 ```
 
 | Where | Signs with | Pushes with |
@@ -582,7 +579,7 @@ How it works:
   token for the one command being run (`GH_TOKEN`, not written anywhere in the
   container) — so `dx git push` and `dx gh pr create` work in an isolated VM with only
   that box's token. On the Mac the token is *your account's*, so there `dx` passes
-  nothing but the socket unless you set `DX_GH_TOKEN=1`.
+  nothing but the socket.
 - A forwarded agent's socket path changes with every ssh session, and a container
   keeps the one it was created with. `dx` notices when that socket is gone and says so;
   **`dx --rebuild`** recreates the container. (The isolated VM's local agent has a

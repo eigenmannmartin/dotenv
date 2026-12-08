@@ -75,17 +75,11 @@ elif [ -z "$running" ]; then
 fi
 [ $# -gt 0 ] || exit 0
 
-# The box's gh token, for this one command: `gh` and HTTPS git in the container use it
-# without it being written anywhere inside. Only in a VM, where the token is that VM's
-# and the container sits inside the same boundary — on the Mac the token is YOUR
-# account's, and the container gets nothing but the agent socket unless you ask
-# (DX_GH_TOKEN=1). DX_GH_TOKEN=0 turns it off everywhere.
+# In a VM, the VM's gh token for this one command: `gh` and HTTPS git in the container
+# use it without it being written anywhere inside. Not on the Mac — there the token is
+# YOUR account's, and the container gets nothing but the agent socket.
 set -- -- "$@"
-_want="${DX_GH_TOKEN:-}"
-if [ -z "$_want" ]; then
-  if [ "$(uname -s)" = Linux ]; then _want=1; else _want=0; fi
-fi
-if [ "$_want" = 1 ] && command -v gh >/dev/null 2>&1 && _tok="$(gh auth token 2>/dev/null)" && [ -n "$_tok" ]; then
+if [ "$(uname -s)" = Linux ] && command -v gh >/dev/null 2>&1 && _tok="$(gh auth token 2>/dev/null)" && [ -n "$_tok" ]; then
   set -- --remote-env "GH_TOKEN=$_tok" "$@"
 fi
 

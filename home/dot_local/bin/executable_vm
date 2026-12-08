@@ -16,7 +16,6 @@
 #   vm autostart work [on|off]            start the VM when you log in to the Mac
 #   vm update [name…|--all] [--system] [--clean]   pull dotfiles + apply; apt upgrade; free disk
 #   vm doctor [name…|--all]               disk, pending updates, reboot-needed, logins, signing
-#   vm prune                              drop Lima's download cache on the host
 #
 #   vm proxy hsg [port]                   SOCKS5 on :1080 — browse via that VM's VPN
 #   vm proxy open hsg [url]               …and a Chrome window that uses it (own profile)
@@ -30,7 +29,7 @@
 #  and/or comma-separated, and everything unions together.)
 #
 # Size follows the profile (core 2 cpu/2 GiB/20 GiB … ai 4/8/60, docker 4/8/80), capped
-# to this Mac; --cpus/--memory/--disk win, ~/.config/dotenv/vm-sizes changes the table.
+# to this Mac; --cpus/--memory/--disk win.
 #
 # Your home directory is NOT shared. Share directories explicitly with --mount, writable
 # unless you say :ro; the ones you always want go in ~/.config/dotenv/vm-mounts.
@@ -53,7 +52,6 @@ CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/dotenv"
 MOUNTS_FILE="$CONFIG_DIR/vm-mounts"
 DEFAULT_PERSIST="${XDG_DATA_HOME:-$HOME/.local/share}/dotenv/vm-logins"
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/dotenv"   # proxy control sockets
-SIZES_FILE="$CONFIG_DIR/vm-sizes"
 RECORD_DIR="$CONFIG_DIR/vms"             # how each VM was created, for `vm rebuild`
 LIMA_DIR="${LIMA_HOME:-$HOME/.lima}"
 
@@ -93,7 +91,7 @@ seed_git_identity() {
   echo "    git identity: ${name:-?} <${email:-?}> (from this machine)"
 }
 
-usage() { sed -n '2,45p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,44p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 # Accumulator so repeated flags compose instead of overwriting each other.
 FEATURES=""
@@ -184,15 +182,14 @@ load_default_mounts() {
 }
 
 # ---- sizing -------------------------------------------------------------------------
-# Lima's own default is 4 cpus / 4 GiB / 100 GiB for everything, which is too much for
-# a shell-only scratch box and too little for one running an agent plus a toolchain.
-# So the size follows the features: each has a row, and a VM gets the largest value in
-# each column across the features it has. Rows in ~/.config/dotenv/vm-sizes
-# ("<feature> <cpus> <memory GiB> <disk GiB>") replace the built-in ones.
+# Lima's own default is 4 cpus / 4 GiB / 100 GiB for everything: too much for a
+# shell-only scratch box, too little for one running an agent plus a toolchain. So each
+# feature has a row — cpus, memory GiB, disk GiB — and a VM gets the largest value in
+# each column across its features. --cpus/--memory/--disk override per VM.
 #
-# The disk is sparse — the number is a ceiling, not an allocation — but it can never be
-# shrunk afterwards, which is why these start small: `vm resize` grows it in seconds.
-BUILTIN_SIZES='
+# The disk is sparse (the number is a ceiling, not an allocation) but can never shrink,
+# which is why these start small: `vm resize` grows one in seconds.
+SIZES='
 core    2 2 20
 devlite 2 4 30
 dev     2 4 40
@@ -202,43 +199,21 @@ ai      4 8 60
 docker  4 8 80
 op      2 2 20
 '
-size_row() {  # <feature> -> "cpus memory disk"
-  local f="$1" row=""
-  if [ -r "$SIZES_FILE" ]; then
-    row="$(awk -v f="$f" '$1 == f { print $2, $3, $4 }' "$SIZES_FILE" | tail -1)"
-  fi
-  [ -n "$row" ] || row="$(printf '%s' "$BUILTIN_SIZES" | awk -v f="$f" '$1 == f { print $2, $3, $4 }')"
-  printf '%s' "$row"
-}
-host_cpus() { sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4; }
-host_mem_gib() {
-  local b
-  if b="$(sysctl -n hw.memsize 2>/dev/null)" && [ -n "$b" ]; then echo $(( b / 1073741824 ))
-  elif [ -r /proc/meminfo ]; then awk '/^MemTotal:/ { print int($2 / 1048576) }' /proc/meminfo
-  else echo 16; fi
-}
-# Sets AUTO_CPUS / AUTO_MEM / AUTO_DISK for the current $FEATURES.
+# Sets AUTO_CPUS / AUTO_MEM / AUTO_DISK for the current $FEATURES, capped to this Mac:
+# all its cores is fine (they are shared), but more than half its RAM starves the host.
 auto_size() {
-  local f row c m d hc hm
+  local f c m d hc hm
   AUTO_CPUS=1; AUTO_MEM=1; AUTO_DISK=10
-  for f in $FEATURES; do
-    row="$(size_row "$f")"
-    [ -n "$row" ] || continue
-    # shellcheck disable=SC2086
-    set -- $row
-    c="${1:-}"; m="${2:-}"; d="${3:-}"
-    [ -n "$c" ] && [ -n "$m" ] && [ -n "$d" ] \
-      || die "$SIZES_FILE: bad row for '$f' — want: $f <cpus> <memory GiB> <disk GiB>"
-    case "$c$m$d" in
-      *[!0-9]*) die "$SIZES_FILE: bad row for '$f' — whole numbers only: $f <cpus> <memory GiB> <disk GiB>" ;;
-    esac
+  while read -r f c m d; do
+    case " $FEATURES " in *" $f "*) ;; *) continue ;; esac
     if [ "$c" -gt "$AUTO_CPUS" ]; then AUTO_CPUS="$c"; fi
     if [ "$m" -gt "$AUTO_MEM" ];  then AUTO_MEM="$m"; fi
     if [ "$d" -gt "$AUTO_DISK" ]; then AUTO_DISK="$d"; fi
-  done
-  # Never size a VM past the Mac it runs on: all the cores is fine (they are shared),
-  # but more than half the RAM starves the host the moment the guest fills its page cache.
-  hc="$(host_cpus)"; hm="$(host_mem_gib)"
+  done <<EOF
+$SIZES
+EOF
+  hc="$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4)"
+  hm="$(( $(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1073741824 ))"
   if [ "$AUTO_CPUS" -gt "$hc" ]; then AUTO_CPUS="$hc"; fi
   if [ "$hm" -ge 2 ] && [ "$AUTO_MEM" -gt $(( hm / 2 )) ]; then AUTO_MEM=$(( hm / 2 )); fi
   return 0
@@ -321,7 +296,7 @@ case "$cmd" in
     orig_args="$(for _a in "$@"; do printf '%s\n' "$_a"; done)"
     cpus=""; memory=""; disk=""; repo=""; ref=""
     logins=""; persist=""; use_default_mounts=1
-    agent=""; autostart=0; signing=1; op_token_ref=""
+    agent=""; autostart=0; op_token_ref=""
     while [ $# -gt 0 ]; do
       case "$1" in
         # Commas become spaces so `--profile k8s,vpn` and `--profile k8s --profile vpn`
@@ -346,7 +321,6 @@ case "$cmd" in
         --forward-agent)    agent=1; shift ;;
         --no-forward-agent) agent=0; shift ;;
         --autostart)  autostart=1; shift ;;
-        --no-signing) signing=0; shift ;;
         --op-token)
           op_token_ref="${2:?--op-token needs an op:// reference}"
           case "$op_token_ref" in
@@ -415,8 +389,6 @@ case "$cmd" in
     fi
 
     auto_size
-    size_note="from the profile"
-    if [ -n "$cpus$memory$disk" ]; then size_note="flags over the profile"; fi
     [ -n "$cpus" ]   || cpus="$AUTO_CPUS"
     [ -n "$memory" ] || memory="$AUTO_MEM"
     [ -n "$disk" ]   || disk="$AUTO_DISK"
@@ -438,7 +410,7 @@ case "$cmd" in
     for _m in ${MOUNTS+"${MOUNTS[@]}"}; do set -- "$@" --mount "$_m"; done
 
     echo "==> vm: creating '$name' (features: $features)"
-    echo "    size:   $cpus cpus, $memory GiB memory, $disk GiB disk ($size_note; 'vm resize $name' later)"
+    echo "    size:   $cpus cpus, $memory GiB memory, $disk GiB disk ('vm resize $name' changes it later)"
     # ${MOUNTS[*]-} rather than ${#MOUNTS[@]}: macOS still ships bash 3.2, where an
     # empty array under `set -u` is a minefield.
     if [ -n "${MOUNTS[*]-}" ]; then
@@ -469,12 +441,10 @@ case "$cmd" in
     # session carries the forwarded agent — cloud-init never sees it. With an agent it
     # picks your GitHub key out of it; without one it makes this VM a key of its own
     # and prints the public half to register. Never fatal: the VM is built either way.
-    if [ "$signing" = 1 ]; then
-      echo
-      # shellcheck disable=SC2016
-      guest_run "$name" 'exec "$HOME/.local/bin/git-signing" setup' \
-        || echo "vm: commit signing not set up — run 'git-signing setup' in the VM" >&2
-    fi
+    echo
+    # shellcheck disable=SC2016
+    guest_run "$name" 'exec "$HOME/.local/bin/git-signing" setup' \
+      || echo "vm: commit signing not set up — run 'git-signing setup' in the VM" >&2
     echo
     echo "==> vm: '$name' ready — enter it with: vm shell $name"
     ;;
@@ -520,7 +490,7 @@ case "$cmd" in
     echo "==> vm: '$name' autostart $mode"
     ;;
 
-  update|upgrade)
+  update)
     # Bring VMs up to date without shelling into each: the dotfiles (git pull + chezmoi
     # apply, which also installs whatever a feature gained), optionally the system
     # packages, optionally a disk clean. All of it is `dotenv-maint` in the guest; this
@@ -558,9 +528,6 @@ case "$cmd" in
       fi
     done
     ;;
-
-  # Lima caches every image and archive it ever downloaded; nothing else trims it.
-  prune) limactl prune "$@" ;;
 
   resize)
     # cpus/memory/disk are baked into the instance yaml at creation, so changing them
@@ -702,15 +669,7 @@ case "$cmd" in
           else echo "vm: no proxy autostart for '$name'"; fi
           exit 0
         fi
-        if [ $# -eq 0 ]; then
-          found=0
-          for _pl in "$HOME/Library/LaunchAgents/$(proxy_agent_label '')"*.plist; do
-            [ -e "$_pl" ] || continue
-            found=1; _n="${_pl##*/"$(proxy_agent_label '')"}"; echo "${_n%.plist}"
-          done
-          if [ "$found" = 0 ]; then echo "vm: no proxy autostarts (vm proxy autostart <name> [port])"; fi
-          exit 0
-        fi
+        [ $# -ge 1 ] || die "usage: vm proxy autostart <name> [port] | vm proxy autostart off <name>"
         name="$1"; port="${2:-}"
         case "$port" in *[!0-9]*) die "usage: vm proxy autostart <name> [port]" ;; esac
         [ -n "$(vm_status "$name")" ] || die "no such VM '$name' (vm ls)"

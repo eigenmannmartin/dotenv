@@ -102,14 +102,7 @@ do_status() {
   else
     printf '  %-13s %s\n' "dotfiles:" "no chezmoi source found"
   fi
-  if have chezmoi; then
-    v="$(chezmoi data --format json 2>/dev/null | tr -d '\n ' | sed -n 's/.*"features":\[\([^]]*\)\].*/\1/p' | tr -d '"')"
-    printf '  %-13s %s\n' "features:" "${v:-?}"
-  fi
   printf '  %-13s %s\n' "disk /:" "$(df -Ph / | awk 'NR == 2 { print $3 " used of " $2 " (" $5 "), " $4 " free" }')"
-  if [ -r /proc/meminfo ]; then
-    printf '  %-13s %s\n' "memory:" "$(awk '/^MemTotal:/ { t = $2 } /^MemAvailable:/ { a = $2 } END { printf "%.1f GiB available of %.1f GiB", a / 1048576, t / 1048576 }' /proc/meminfo)"
-  fi
   if have apt-get; then
     n="$(apt list --upgradable 2>/dev/null | grep -c '/' || true)"
     if [ "${n:-0}" = 0 ]; then printf '  %-13s %s\n' "packages:" "up to date (as of the last apt update)"
@@ -117,10 +110,6 @@ do_status() {
     if [ -e /var/run/reboot-required ]; then
       printf '  %-13s %s\n' "restart:" "NEEDED (kernel/libc update) — vm stop + vm start from the Mac"
     fi
-  fi
-  if have systemctl; then
-    n="$(systemctl --failed --no-legend 2>/dev/null | grep -c . || true)"
-    if [ "${n:-0}" != 0 ]; then printf '  %-13s %s\n' "systemd:" "$n failed unit(s) — systemctl --failed"; fi
   fi
   if [ -r "${XDG_CONFIG_HOME:-$HOME/.config}/dotenv/persist-dir" ]; then
     v="$(head -1 "${XDG_CONFIG_HOME:-$HOME/.config}/dotenv/persist-dir")"
