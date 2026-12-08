@@ -51,6 +51,7 @@ DOTENV_FEATURES=core,dev,k8s,vpn ./install.sh # everything
 | `vpn` | openconnect + openconnect-saml → the [`cisco-vpn`](#cisco-vpn-entra-id-sso-from-the-lima-vm) command |
 | `ai` | Claude Code + Codex CLIs (`claude`, `codex`) + [Backlog.md](#backlogmd-boards) (`backlog`), via npm — implies `devlite` for node |
 | `docker` | docker engine + compose, so [devcontainers](#dev-containers) run in the VM itself |
+| `op` | the 1Password CLI up front, for [`secrets`](#secrets-into-env-vars-and-logins) and direnv's `use_op` — without it `secrets` installs it on first use |
 | `flutter` | fvm + CocoaPods for Flutter/iOS work — macOS only; the Flutter SDK itself is per-project (`fvm install` reads `.fvmrc`), Xcode from the App Store |
 
 `dev` is `devlite` plus everything container-shaped, split out because that half is the
@@ -88,16 +89,67 @@ vm new scratch                          # core only — fastest build
 vm new work --profile devlite           # neovim/node/lazygit, no container layer
 vm new hsg  --profile vpn               # the one that needs corporate VPN access
 vm new lab  --profile k8s --profile vpn # profiles COMBINE (same as --profile k8s,vpn)
-vm new big  --profile full --cpus 8 --memory 16 --disk 120
-vm new box  --profile ai                # + claude code & codex CLIs (implies devlite)
+vm new big  --profile full --cpus 8 --memory 16 --disk 120 --autostart
+vm new box  --profile ai                # + claude code & codex CLIs — an ISOLATED box
 vm new box  --profile docker            # + a docker engine, for devcontainers in the VM
+vm ls | vm shell <name> | vm ssh <name> | vm start|stop|rm <name>
+
 vm resize work --cpus 8 --memory 16     # change an existing VM (disk can only grow)
-vm ls | vm shell <name> | vm ssh <name> | vm stop <name> | vm rm <name>
+vm rebuild work                         # delete + recreate with the options it was made with
+vm autostart work [on|off]              # start it when you log in to the Mac
+vm update --all [--system] [--clean]    # dotfiles (+ apt upgrade, + free disk) in every VM
+vm doctor                               # disk, pending updates, restart-needed, logins, signing
+vm prune                                # drop Lima's download cache
 ```
+
+### Sizing
+
+Lima's default is 4 cpus / 4 GiB / 100 GiB for everything — too much for a shell-only
+scratch box, too little for one running an agent next to a toolchain. So the size
+follows the profile: every feature has a row, and a VM gets the largest value in each
+column across the features it has.
+
+| Feature | cpus | memory | disk |
+|---|---|---|---|
+| `core`, `op` | 2 | 2 GiB | 20 GiB |
+| `devlite`, `vpn` | 2 | 4 GiB | 30 GiB |
+| `dev`, `k8s` | 2 | 4 GiB | 40 GiB |
+| `ai` | 4 | 8 GiB | 60 GiB |
+| `docker` | 4 | 8 GiB | 80 GiB |
+
+`--cpus` / `--memory` / `--disk` win over the table, and rows in
+`~/.config/dotenv/vm-sizes` (`<feature> <cpus> <memory GiB> <disk GiB>`, e.g.
+`ai 6 12 80`) replace the built-in ones. Table values are capped to the Mac — never
+more cores than it has, never more than half its RAM; explicit flags are not second-
+guessed. The disk is sparse, so its size is a ceiling rather than an allocation, but
+it can never shrink — which is why the defaults start small.
 
 `vm resize` stops the instance if it is running, edits its config, and starts it again
 — Lima only lets cpus/memory/disk change while the VM is down, and it has no way to
 *shrink* a disk, so asking for less than it has is an error.
+
+### Autostart, rebuild, maintenance
+
+- **`vm autostart <name>`** (or `vm new … --autostart`) registers the VM to start when
+  you log in to the Mac — `limactl autostart` on Lima ≥ 2.2, `start-at-login` before.
+  Pair it with [`vm proxy autostart`](#browse-through-a-vms-vpn) for a VPN box that is
+  simply there after a reboot.
+- **`vm rebuild <name>`** deletes the VM and recreates it with exactly the options it
+  was created with (`vm new` records them in `~/.config/dotenv/vms/<name>` — flags
+  only, never a secret). Options given to `rebuild` are appended, so
+  `vm rebuild work --memory 12` changes one thing and keeps the rest. What survives is
+  what was designed to: the login store and anything on a `--mount`. It asks first;
+  `-y` skips that. VMs created before this existed have no record and say so.
+- **`vm update [name…|--all]`** pulls the dotfiles and applies them in each running VM
+  — which also installs whatever a feature gained since the box was built.
+  `--system` adds an apt upgrade, `--clean` frees disk (apt caches, old journals,
+  dangling docker layers, then `fstrim` so the sparse disk file on the Mac actually
+  gives the space back). It is [`dotenv-maint`](home/dot_local/bin/executable_dotenv-maint)
+  in the guest, usable there directly. Security updates need none of this: Ubuntu's
+  cloud images run unattended-upgrades on their own.
+- **`vm doctor`** prints one screen per running VM: dotfiles revision and how far
+  behind, disk, memory, upgradable packages, whether a restart is pending, which login
+  store it uses, whether an SSH agent is forwarded, and whether signing is on.
 
 `--profile` and `--features` may each be repeated and/or comma-separated; everything
 unions together, de-duplicates, and is emitted in a fixed order, so `k8s vpn` and
@@ -138,8 +190,21 @@ vm proxy lab 9090     # a second one, different port
 vm proxy status       # which are up, on which ports
 vm proxy stop [name]  # stop one, or all of them
 vm proxy ensure hsg   # (re)start only if it's gone — safe to run any time
+vm proxy open hsg [url]      # …and a Chrome window that uses it
+vm proxy autostart hsg       # keep it up: at login, re-checked every minute
+vm proxy autostart off hsg
 vm proxy hsg --foreground
 ```
+
+`vm proxy open` is the two steps you would otherwise type: make sure the proxy is up,
+then open Chrome through it with a profile of its own — kept under
+`~/.local/state/dotenv/chrome-<name>`, so intranet logins survive between sessions and
+only that window rides the VPN.
+
+`vm proxy autostart` installs a LaunchAgent that runs `vm proxy ensure` at login and
+once a minute after. The interval is the half that matters: `ensure` is a no-op while
+the proxy is alive and replaces it once it is dead, so the after-sleep case below
+fixes itself before you notice. While the VM is stopped it does nothing, silently.
 
 An SSH dynamic forward into the VM. With SOCKS5 the browser hands over the *hostname*
 rather than an address, so DNS resolves inside the VM too — which is what makes
@@ -162,11 +227,34 @@ with `vm shell hsg cisco-vpn heal`.
 
 ## Logins that survive a rebuild
 
-`vm new` mounts one small host directory (default `~/.local/share/dotenv/vm-logins`,
-`--persist` / `--no-persist`) and
+`vm new` mounts one small host directory and
 [`dotenv-persist`](home/dot_local/bin/executable_dotenv-persist) symlinks the
-credential files into it. Log in once, on any VM; every VM after that starts logged
-in.
+credential files into it. **Which** directory is the `--logins` choice:
+
+| `--logins` | Store | Who sees it |
+|---|---|---|
+| `shared` (default) | `~/.local/share/dotenv/vm-logins` | every shared-login VM — log in once, on any of them |
+| `own` (default with `ai`) | `~/.local/share/dotenv/vm-logins.d/<name>` | that VM alone; survives *its* rebuild |
+| `none` | — | nothing leaves the VM (`--persist DIR` picks an explicit path instead) |
+
+### Agent VMs do not share your logins
+
+A VM with the `ai` feature is **isolated by default**, in two ways:
+
+- **Its own login store.** The `gh` token and the 1Password service-account token an
+  agent can read are the ones you put in *that* box — so give each a token of its own
+  (a fine-grained GitHub token limited to the repos it works on; a service account
+  scoped to one vault). Revoking one box touches nothing else, and no agent ever holds
+  the credentials your VPN or k8s VM uses. The store is a sibling of the shared one,
+  not a subdirectory: the mount is the boundary.
+- **No forwarded SSH agent.** Forwarding hands the guest every key in the Mac's
+  1Password agent — push to anything you can push to, sign as you. An isolated VM
+  instead gets [a signing key of its own](#git-signing-and-auth) and pushes over HTTPS
+  with its own token.
+
+`--logins shared` and `--forward-agent` opt back in, one at a time. This applies to
+VMs created from now on: an existing `ai` VM keeps the shared store and the forwarded
+agent it was built with until you recreate it.
 
 ```sh
 dotenv-persist            # link everything (runs automatically on every chezmoi apply)
@@ -175,8 +263,10 @@ dotenv-persist add .aws/credentials
 dotenv-persist unshare .config/op   # reverse it; the real file goes back to $HOME
 ```
 
-Shared by default: atuin's `key` + `session`, `gh/hosts.yml`, your git identity
-(`~/.config/git/identity` — see below) and the 1Password service-account token.
+Kept in the store by default: atuin's `key` + `session`, `gh/hosts.yml`, your git
+identity (`~/.config/git/identity` — see below), the 1Password service-account token,
+the runai/argocd logins, and `~/.ssh/id_ed25519_vm` — the per-VM signing key, which
+only exists on a box with no forwarded agent.
 
 Deliberately **not** shared, and worth knowing why:
 
@@ -215,6 +305,46 @@ Re-running re-captures whatever came unlinked — newer file wins, and the one t
 loses is kept as `.dotenv-bak` rather than deleted. Waiting to be told to re-run was
 never going to work: the rewrite happens silently, long after any login.
 
+## Git signing and auth
+
+[`git-signing`](home/dot_local/bin/executable_git-signing) wires SSH commit signing
+and GitHub auth for wherever it runs. `vm new` runs it for you at the end of a build;
+by hand it is:
+
+```sh
+git-signing setup                 # pick the mode for this box and wire it
+git-signing setup --agent work    # sign with the agent key whose name matches "work"
+git-signing setup --local         # sign with a key that lives on this box
+git-signing auth [--ssh|--https]  # only the push/pull half
+git-signing status | off | on
+```
+
+| Where | Signs with | Pushes with |
+|---|---|---|
+| Mac | the 1Password key, via `op-ssh-sign` | SSH, the 1Password agent |
+| VM with the forwarded agent | the same key, through the agent — approval popup on the Mac, no key in the guest | SSH, through the agent |
+| isolated VM (`ai`) | its **own** key, `~/.ssh/id_ed25519_vm` | HTTPS with its **own** `gh` token |
+| devcontainer | whatever the box around it uses — via a socket, never a key | the same; token per command |
+
+For the isolated case, `setup` generates the key, prints the public half, and tells you
+the one thing left to do — register it on GitHub as a **signing** key
+(`gh ssh-key add ~/.ssh/id_ed25519_vm.pub --type signing`) so its commits show as
+Verified. It lives in the VM's login store, so `vm rebuild` comes back with the same
+key and GitHub needs telling once. Commits from that box are then attributable to it,
+and revoking the key affects nothing else.
+
+Auth there is `gh`'s credential helper plus an `insteadOf` rewrite of
+`git@github.com:` remotes to HTTPS, so existing SSH-style clones work unedited; log
+the box in with `gh auth login` or `secrets login gh`. The rewrite is also how the
+mode is recorded — `git-signing auth --ssh` removes exactly those two entries and
+nothing else of yours.
+
+With an agent, `setup` picks the key whose name matches `$DOTENV_SIGNING_KEY`
+(default `github` — the 1Password item title), or the only key if there is one. It
+never touches a box that already has `user.signingkey` unless told `--force`, so
+running it on the Mac is safe. [`git/1password-signing.gitconfig`](git/1password-signing.gitconfig)
+remains as the include-file alternative for the Mac.
+
 ## What's managed today
 
 | Target | Notes |
@@ -231,7 +361,8 @@ never going to work: the rewrite happens silently, long after any login.
 | `~/.config/{k9s,sofka,lazygit,gh-dash,direnv}` | k9s (blue skin + full logs), sofka (Macchiato skin), lazygit & gh-dash themes, direnv `use_op` secrets helper |
 | `~/.config/git/ignore` | global gitignore (git reads it with no config) — currently `.backlog/` |
 | `~/.config/dotenv/secrets.env` | `op://` references for [`secrets`](#secrets-into-env-vars-and-logins) — **created once, never overwritten** |
-| `~/.local/bin/{secrets,dotenv-persist}` | 1Password → env/logins, and logins shared across VM rebuilds |
+| `~/.local/bin/{secrets,dotenv-persist}` | 1Password → env/logins, and logins kept across VM rebuilds |
+| `~/.local/bin/{git-signing,dotenv-maint}` | [commit signing + git auth](#git-signing-and-auth) per box; update / clean / status for a box |
 | `~/.lima/_templates/dotenv.yaml` + `~/.local/bin/vm` | [Lima VMs](#lima-vms) — **host-only** |
 
 ## Per-project prompt badge
@@ -431,16 +562,31 @@ repo ships a [`.devcontainer/`](.devcontainer) so a repo's `git`/build/test comm
 
 How it works:
 
-- The container forwards the host SSH agent, exposed as `SSH_AUTH_SOCK`. Where that
-  socket comes from depends on the engine: OrbStack / Docker Desktop expose the Mac's
-  agent only at their magic `/run/host-services/ssh-auth.sock` (the real socket lives
-  outside their VM and can't be bind-mounted), while a dockerd **inside a Lima VM** can
-  mount the agent socket directly, since `ssh.forwardAgent` has already put it in that
-  VM's filesystem. `dx` detects which case it's in and sets `DEVCONTAINER_SSH_SOCK`;
-  `devcontainer.json` defaults to the magic path. macOS-only `op-ssh-sign` is absent
-  either way, so git's default `ssh-keygen` signer signs **through the forwarded
-  agent**; [`.devcontainer/setup.sh`](.devcontainer/setup.sh) wires
-  `gpg.format=ssh` + selects your *Github Key* out of the agent.
+- The container is given an SSH agent **socket**, exposed as `SSH_AUTH_SOCK` — never a
+  key. Which agent is behind it depends on where the engine runs, and `dx` picks:
+  - **Mac (OrbStack / Docker Desktop)**: the Mac's 1Password agent, at the engine's
+    magic `/run/host-services/ssh-auth.sock` (the real socket is outside their VM and
+    cannot be bind-mounted). This is `devcontainer.json`'s default.
+  - **Lima VM with the forwarded agent**: the same agent one hop further — the socket
+    `ssh.forwardAgent` put in the VM's filesystem, which dockerd there can mount.
+  - **Isolated VM (`ai`)**: there is no agent, and docker refuses to start a container
+    whose bind source does not exist — so `dx` asks `git-signing agent` for a private
+    one at a fixed path, holding that VM's own key. The container signs with the VM's
+    key without the key ever entering it.
+- [`.devcontainer/setup.sh`](.devcontainer/setup.sh) then runs the same
+  [`git-signing`](#git-signing-and-auth) the VMs use (`setup --agent`): `gpg.format=ssh`,
+  the *github*-named key out of the agent or the only one there, and git's stock
+  `ssh-keygen` signer, since macOS-only `op-ssh-sign` is absent in a container.
+- **Push** follows the box too. `dx` tells the container whether the box reaches GitHub
+  over SSH (through the agent) or over HTTPS, and in a VM it passes the VM's `gh`
+  token for the one command being run (`GH_TOKEN`, not written anywhere in the
+  container) — so `dx git push` and `dx gh pr create` work in an isolated VM with only
+  that box's token. On the Mac the token is *your account's*, so there `dx` passes
+  nothing but the socket unless you set `DX_GH_TOKEN=1`.
+- A forwarded agent's socket path changes with every ssh session, and a container
+  keeps the one it was created with. `dx` notices when that socket is gone and says so;
+  **`dx --rebuild`** recreates the container. (The isolated VM's local agent has a
+  fixed path, so it does not have this problem.)
 - From the host, run repo commands through the **`dx`** wrapper
   ([`~/.local/bin/dx`](home/dot_local/bin/executable_dx)): `dx git commit -m …`,
   `dx git push`, `dx npm test`. It brings the container up on first use and
@@ -675,9 +821,11 @@ live in `lua/plugins/` (e.g.
 - SSH auth uses the 1Password agent (`SSH_AUTH_SOCK`, guarded so the forwarded
   agent wins inside containers). Lima VMs get it too — the template sets
   `ssh.forwardAgent`, so `git push` and SSH commit signing work in a VM without any
-  key material ever entering it.
-- Commit signing uses `gpg.format = ssh` + 1Password's `op-ssh-sign` (see
-  [`git/1password-signing.gitconfig`](git/1password-signing.gitconfig)).
+  key material ever entering it. `vm new` turns that off for VMs with the `ai` feature.
+- Commit signing uses `gpg.format = ssh` + 1Password's `op-ssh-sign` on the Mac, and
+  the same key through the forwarded agent in a VM — except in an isolated agent VM,
+  which gets no agent and signs with its own key. See
+  [Git signing and auth](#git-signing-and-auth).
 
 ### Secrets into env vars and logins
 
@@ -689,6 +837,7 @@ secrets run -- terraform apply    # command runs with every ref exported
 secrets shell                     # subshell with them exported
 secrets get GH_TOKEN              # one value
 secrets login atuin|gh|all        # drive a tool's login with them
+secrets token                     # set this box's service-account token
 secrets ls | secrets check
 ```
 
@@ -697,16 +846,30 @@ lines, no secret values, so it is safe to read and safe to keep. chezmoi *create
 once and then leaves it alone, so your edits stick.
 
 **Auth in a headless VM**: `op` there can use neither Touch ID nor the desktop app,
-so use a 1Password **service account** — drop its token in
-`~/.config/dotenv/op-service-account-token` (chmod 600) and everything above is
-non-interactive. `dotenv-persist` shares that file across VMs, so you paste it once,
-ever. `secrets` reads it per-invocation and passes it only to `op`, so the token is
-never in the ambient environment. Without one, `op` falls back to prompting.
+so use a 1Password **service account**. Its token lives in
+`~/.config/dotenv/op-service-account-token` (0600), and there are two ways to get it
+there without it touching argv or shell history:
+
+```sh
+secrets token                                          # in the VM: paste it, input hidden
+vm new box --profile ai,op --op-token op://Private/box-sa/credential   # from the Mac
+```
+
+The second keeps the token in 1Password itself: the Mac's own `op` (Touch ID) reads
+the reference and drops the value into that VM's login store. Only the *reference* is
+recorded for `vm rebuild`, and a literal token is refused. Either way `dotenv-persist`
+keeps the file in the store — one paste for all shared-login VMs, one **per VM** for an
+[isolated agent box](#agent-vms-do-not-share-your-logins), which should get a service
+account of its own, scoped to the vault it needs. `secrets` reads the file per
+invocation and passes it only to `op`, so the token is never in the ambient
+environment; direnv's `use_op` does the same, so `.envrc` secrets load in a VM too.
+Without a token, `op` falls back to prompting.
 
 `secrets login` runs `dotenv-persist` afterwards, so a fresh login is immediately
-captured into the shared store and the next VM starts out logged in. `op` itself is
-installed on first use (the signed 1Password apt repo on Debian/Ubuntu, the cask on
-macOS), which keeps it off the critical path of a fast VM build.
+captured into the store. `op` itself is installed on first use (the signed 1Password
+apt repo on Debian/Ubuntu, the cask on macOS), which keeps it off the critical path of
+a fast VM build — or up front with the **`op`** feature (`vm new … --profile op`), when
+you would rather wait during the build than at the first `secrets` call.
 
 ## Dependencies & platforms
 

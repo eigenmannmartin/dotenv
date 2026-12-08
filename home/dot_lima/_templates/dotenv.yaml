@@ -7,6 +7,9 @@
 #   vm new work --profile dev      # + neovim/lazygit/node
 #   vm new hsg  --profile vpn      # + openconnect/cisco-vpn
 #
+# cpus/memory/disk are not set here on purpose: `vm new` always passes them, sized
+# from the profile (see the table in ~/.local/bin/vm).
+#
 # Every knob is a param, because `limactl --param K=V` is REJECTED unless the
 # template declares K here. Params arrive in provision scripts as $PARAM_<K>.
 minimumLimaVersion: "1.1.0"
@@ -29,6 +32,11 @@ mounts:
 ssh:
   # Forward the host SSH agent — on the Mac that is 1Password's, so git push and
   # SSH commit signing work in the VM with no key material ever entering it.
+  #
+  # `vm new` turns this OFF for a VM with the ai feature (--set '.ssh.forwardAgent =
+  # false'; --forward-agent keeps it): a forwarded agent offers the guest every key
+  # in it, which is more than a box running an agent should be able to reach. Such a
+  # VM signs with a key of its own instead — see ~/.local/bin/git-signing.
   forwardAgent: true
 
 param:

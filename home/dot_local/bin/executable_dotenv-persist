@@ -8,6 +8,13 @@
 # logged in — atuin, gh, and the 1Password service-account token. Claude Code is
 # deliberately per-VM (see RETIRED_PATHS below).
 #
+# WHICH directory is decided on the Mac, per VM, by `vm new --logins`:
+#   shared  ~/.local/share/dotenv/vm-logins        one store, every shared-login VM
+#   own     ~/.local/share/dotenv/vm-logins.d/<vm> this VM alone — the default for a box
+#           with the `ai` feature, so an agent only ever holds credentials minted for
+#           that box. They still survive ITS rebuild; no other VM can read them.
+# Nothing in here needs to know which it got: it links into whatever was mounted.
+#
 #   dotenv-persist              link everything (idempotent; safe to re-run)
 #   dotenv-persist status       show what is shared, local, or not yet created
 #   dotenv-persist add PATH     also share $HOME/PATH from now on
@@ -49,6 +56,12 @@ die() { echo "dotenv-persist: $*" >&2; exit 1; }
 # script (20-install-packages, k8s feature) bootstraps the binary with the bearer
 # token from authentication.json — which the CLI refreshes whenever it is used on
 # any box sharing this store. config.json carries the control-plane URL + cluster.
+#
+# id_ed25519_vm is the signing key `git-signing` makes for a VM that has no forwarded
+# SSH agent (an isolated agent box). Kept so that a rebuild comes back with the key
+# GitHub already knows, instead of a new one to register every time. In an `own`
+# store that is one key per VM, which is the point; it is only ever created where
+# there is no agent, so a shared-store VM normally never has one.
 DEFAULT_PATHS='
 .local/share/atuin/key
 .local/share/atuin/session
@@ -58,6 +71,8 @@ DEFAULT_PATHS='
 .runai/authentication.json
 .runai/config.json
 .config/argocd/config
+.ssh/id_ed25519_vm
+.ssh/id_ed25519_vm.pub
 '
 
 # Paths that USED to be shared and must not be any more. Claude Code is one login +
@@ -149,7 +164,7 @@ link_one() {
 # Before the store check below, which otherwise swallows --help on any machine that
 # has no shared store — i.e. every Mac and devcontainer.
 case "${1:-}" in
-  -h|--help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  -h|--help) sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
 esac
 
 PERSIST=""
@@ -187,6 +202,10 @@ EOF
     ;;
 
   status)
+    case "$PERSIST" in
+      */vm-logins.d/*) echo "store: $PERSIST (this VM only)" ;;
+      *)               echo "store: $PERSIST (shared with every VM that mounts it)" ;;
+    esac
     printf '%-46s %s\n' "PATH" "STATE"
     while IFS= read -r rel; do
       rel="${rel%/}"

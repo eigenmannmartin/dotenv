@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# postCreate for the dotenv devcontainer: apply the dotfiles, then wire git commit signing + SSH push
-# to the HOST 1Password agent forwarded at $SSH_AUTH_SOCK (=/ssh-agent). No key/token enters the container.
+# postCreate for the dotenv devcontainer: apply the dotfiles, then wire git commit signing + push
+# to the agent socket mounted at $SSH_AUTH_SOCK (=/ssh-agent) — the Mac's 1Password agent, or inside
+# a Lima VM whichever agent that VM has (see ~/.local/bin/dx). No key enters the container.
 set -uo pipefail
 
 # 1) Apply the dotfiles (chezmoi; the package installer is container-aware + self-gating). Non-fatal:
@@ -17,29 +18,25 @@ DOTENV_FEATURES="${DOTENV_FEATURES:-core,devlite}" ./install.sh \
 git config --global user.name  "Martin Eigenmann"
 git config --global user.email "github@eigenmannmartin.ch"
 
-# 3) Trust github.com so SSH push doesn't block on host-key verification (auth itself is the 1Password agent).
-mkdir -p "$HOME/.ssh"; chmod 700 "$HOME/.ssh"
-if ! grep -q '^github.com ' "$HOME/.ssh/known_hosts" 2>/dev/null; then
-  ssh-keyscan -t ed25519,rsa github.com >> "$HOME/.ssh/known_hosts" 2>/dev/null || true
-fi
-
-# 4) SSH commit signing through the forwarded agent.
-#    op-ssh-sign is macOS-only (absent here), so git's default signer (ssh-keygen >=8.9) signs via the
-#    agent. Select the GitHub signing key out of the agent by its 1Password item name ("Github Key").
-if ssh-add -L 2>/dev/null | grep -i 'github' > "$HOME/.ssh/signing_key.pub" && [ -s "$HOME/.ssh/signing_key.pub" ]; then
-  git config --global gpg.format      ssh
-  git config --global user.signingkey "$HOME/.ssh/signing_key.pub"
-  git config --global commit.gpgsign  true
-  git config --global tag.gpgsign     true
-  git config --global --unset gpg.ssh.program 2>/dev/null || true   # make sure we don't inherit the macOS op-ssh-sign
-  # Make our own signatures locally verifiable (git verify-commit / log --show-signature).
-  printf '%s %s\n' "$(git config --global user.email)" "$(cat "$HOME/.ssh/signing_key.pub")" > "$HOME/.ssh/allowed_signers"
-  git config --global gpg.ssh.allowedSignersFile "$HOME/.ssh/allowed_signers"
-  echo "==> dotenv devcontainer: commit signing wired to the forwarded 1Password agent."
+# 3) Commit signing + git auth, both through the agent socket mounted at /ssh-agent.
+#    git-signing is the same script the VMs use, so a container signs exactly like the
+#    box around it: with your 1Password key where that agent is the forwarded one, with
+#    the VM's own key where it is an isolated VM's local agent. --agent because a
+#    container never holds a key itself; "github" is matched against the agent's key
+#    names first (the 1Password item title), and a lone key is taken as it is.
+#    DOTENV_GIT_AUTH (from dx, via devcontainer.json) picks SSH or HTTPS-with-gh-token
+#    for push; in SSH mode this also trusts github.com's host key.
+#    The repo's own copy is the fallback for when step 1 could not apply the dotfiles.
+_gs="$HOME/.local/bin/git-signing"
+[ -x "$_gs" ] || _gs="$(cd "$(dirname "$0")/.." && pwd)/home/dot_local/bin/executable_git-signing"
+if [ -f "$_gs" ] && bash "$_gs" setup --agent --force; then
+  echo "==> dotenv devcontainer: commit signing wired to the agent at $SSH_AUTH_SOCK."
 else
-  rm -f "$HOME/.ssh/signing_key.pub"
-  echo "WARN: no 'github' key in the forwarded agent — signing left off."
-  echo "      Unlock 1Password on the host and confirm the agent is forwarded, then re-run: bash .devcontainer/setup.sh"
+  echo "WARN: commit signing left off — no usable key in the agent at ${SSH_AUTH_SOCK:-?}."
+  echo "      On the Mac: unlock 1Password. In a VM: run 'git-signing setup' there first."
+  echo "      Then re-run: bash .devcontainer/setup.sh"
+  # Auth is still worth wiring: an HTTPS push needs no key at all.
+  [ -f "$_gs" ] && bash "$_gs" auth || true
 fi
 
 echo "==> dotenv devcontainer ready. From the host, run repo commands with:  dx <cmd>   (e.g. dx git commit -m ...)"

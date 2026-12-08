@@ -21,6 +21,7 @@ set -uo pipefail
 {{- $vpn := has "vpn" .features }}
 {{- $ai := has "ai" .features }}
 {{- $docker := has "docker" .features }}
+{{- $op := has "op" .features }}
 {{/* flutter installs nothing on Linux, deliberately: Xcode and the simulators exist
      only on macOS, and a Lima VM drives them over ssh (see Brewfile.flutter) rather
      than re-downloading a ~1.5 GB SDK into every throwaway box. */}}
@@ -566,6 +567,19 @@ npm_global_install @openai/codex codex 16
 # (`backlog browser`). Ships prebuilt per-platform binaries as optionalDependencies,
 # so there is no node floor and nothing to compile.
 npm_global_install backlog.md backlog
+{{ end }}
+
+{{ if $op }}
+# op — the 1Password CLI, for `secrets` and direnv's use_op. Without this feature it is
+# still installed, lazily, the first time `secrets` needs it; asking for it up front
+# just moves that wait into the build, where nobody is sitting watching a prompt.
+# `secrets install` owns the how (signed apt repo on Linux, the cask on macOS), so
+# there is exactly one copy of it. Authentication is separate, and per box: a
+# service-account token in ~/.config/dotenv/op-service-account-token (`secrets token`,
+# or `vm new --op-token op://…` from the Mac).
+if ! have op; then
+  "{{ .chezmoi.homeDir }}/.local/bin/secrets" install || echo "WARN: 1Password CLI install failed — retry with: secrets install"
+fi
 {{ end }}
 
 {{ if eq .chezmoi.os "linux" -}}

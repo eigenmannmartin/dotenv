@@ -1,0 +1,284 @@
+#!/usr/bin/env bash
+# git-signing — SSH commit signing AND git auth, wired for wherever this is running.
+#
+#   git-signing setup                 pick the right mode for this box (below) and wire it
+#   git-signing setup --agent [PAT]   sign through the SSH agent, with the key matching PAT
+#   git-signing setup --local         sign with a key that lives on this box
+#   git-signing auth [--ssh|--https]  how git reaches GitHub (setup runs this too)
+#   git-signing status                what git signs with and authenticates as
+#   git-signing off | on              stop / resume signing without forgetting the key
+#   git-signing agent                 (for dx) a local agent holding this box's key
+#
+# Three places, three answers — which is why this is a script and not a gitconfig:
+#
+#   Mac            the key is in 1Password; git signs through its op-ssh-sign helper and
+#                  pushes over SSH with the same agent.
+#   VM, forwarded  the Mac's agent is forwarded in (`vm new` without the ai feature), so
+#     agent        git's stock ssh-keygen signer signs through it and SSH remotes just
+#                  work. Still your key, still 1Password's approval prompt on the Mac,
+#                  no key material in the guest.
+#   VM, no agent   an isolated box (`vm new --profile ai`). It gets a key of its OWN,
+#                  ~/.ssh/id_ed25519_vm — so what an agent signs is attributable to that
+#                  box, and revocable without touching your key. dotenv-persist keeps it
+#                  in the VM's login store, so a rebuild keeps the same key and GitHub
+#                  needs telling once: the public half is printed for exactly that.
+#                  Auth there is HTTPS with the box's own gh token (`gh auth login`, or
+#                  `secrets login gh`) — ideally a fine-grained one, limited to the repos
+#                  that box works on. SSH-style remotes are rewritten to HTTPS so an
+#                  existing clone needs no editing.
+#
+# A devcontainer follows the box it runs on: `dx` hands it an agent socket either way —
+# the forwarded one, or (`git-signing agent`) a local agent holding the box's own key,
+# so the key itself never enters the container — plus the box's auth mode and gh token.
+#
+# `setup` with no flag takes the agent when one answers with a key, a local key
+# otherwise, and leaves a box that already has a signing key alone (--force to redo).
+# PAT defaults to $DOTENV_SIGNING_KEY, then "github" — matched case-insensitively
+# against the agent's key lines, i.e. the 1Password item title.
+set -euo pipefail
+
+LOCAL_KEY="$HOME/.ssh/id_ed25519_vm"
+AGENT_PUB="$HOME/.ssh/signing_key.pub"
+SIGNERS="$HOME/.ssh/allowed_signers"
+OP_SIGN="/Applications/1Password.app/Contents/MacOS/op-ssh-sign"
+
+have() { command -v "$1" >/dev/null 2>&1; }
+die()  { echo "git-signing: $*" >&2; exit 1; }
+gc()   { git config --global "$@"; }
+# --includes: handed --global, git reads ~/.gitconfig ALONE and skips its includes —
+# and the identity in a VM lives in an included file.
+gget() { git config --global --includes --get "$1" 2>/dev/null || true; }
+
+usage() { sed -n '2,37p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+
+agent_keys() { ssh-add -L 2>/dev/null | grep -E '^(ssh-|ecdsa-|sk-)' || true; }
+
+# Make our own signatures verifiable locally (git log --show-signature). Appends,
+# never rewrites: the file may hold other people's keys.
+trust_key() {  # <public key line>
+  local email keyblob
+  email="$(gget user.email)"
+  [ -n "$email" ] || return 0
+  keyblob="$(printf '%s' "$1" | awk '{ print $1, $2 }')"
+  touch "$SIGNERS"
+  grep -qF "$keyblob" "$SIGNERS" || printf '%s %s\n' "$email" "$keyblob" >> "$SIGNERS"
+  [ -n "$(gget gpg.ssh.allowedSignersFile)" ] || gc gpg.ssh.allowedSignersFile "$SIGNERS"
+}
+
+setup_agent() {  # <pattern>
+  local pat="$1" keys key n
+  keys="$(agent_keys)"
+  [ -n "$keys" ] || die "no keys in the SSH agent (SSH_AUTH_SOCK=${SSH_AUTH_SOCK:-unset}) — unlock 1Password on the Mac, or use --local"
+  key="$(printf '%s\n' "$keys" | grep -i -m1 -- "$pat" || true)"
+  if [ -z "$key" ]; then
+    n="$(printf '%s\n' "$keys" | wc -l | tr -d ' ')"
+    if [ "$n" = 1 ]; then
+      key="$keys"
+    else
+      echo "git-signing: no agent key matches '$pat'. The agent offers:" >&2
+      printf '%s\n' "$keys" | awk '{ $2 = ""; print "  " $0 }' >&2
+      die "pick one with: git-signing setup --agent <part of its name>"
+    fi
+  fi
+  printf '%s\n' "$key" > "$AGENT_PUB"
+  gc gpg.format ssh
+  gc user.signingkey "$AGENT_PUB"
+  # op-ssh-sign exists on the Mac only. Anywhere else an inherited setting would point
+  # git at a program that is not there, so make sure the stock signer is what runs.
+  if [ -x "$OP_SIGN" ]; then gc gpg.ssh.program "$OP_SIGN"
+  else gc --unset gpg.ssh.program 2>/dev/null || true; fi
+  trust_key "$key"
+  echo "==> git-signing: signing through the SSH agent with: $(printf '%s' "$key" | awk '{ k = substr($2, 1, 16); $2 = k "…"; print }')"
+}
+
+setup_local() {
+  local fresh=0 pub
+  if [ ! -e "$LOCAL_KEY" ]; then
+    # -e follows links, so this is also the "dotenv-persist left a link to a key that
+    # does not exist yet" case; ssh-keygen must not be asked to write through that.
+    rm -f -- "$LOCAL_KEY" "$LOCAL_KEY.pub"
+    ssh-keygen -q -t ed25519 -N '' -C "$(hostname -s 2>/dev/null || hostname)" -f "$LOCAL_KEY"
+    fresh=1
+  fi
+  # Reused from the store by a rebuilt VM: the private half is what was kept, so
+  # derive the public one rather than trust a stale or missing copy.
+  if [ ! -s "$LOCAL_KEY.pub" ]; then
+    rm -f -- "$LOCAL_KEY.pub"
+    ssh-keygen -y -f "$LOCAL_KEY" > "$LOCAL_KEY.pub"
+  fi
+  # Into the login store now, rather than at the next shell start: a VM deleted in
+  # between would otherwise take a key GitHub already trusts with it.
+  if [ -x "$HOME/.local/bin/dotenv-persist" ]; then
+    "$HOME/.local/bin/dotenv-persist" link >/dev/null 2>&1 || true
+  fi
+  pub="$(cat "$LOCAL_KEY.pub")"
+  gc gpg.format ssh
+  # The PRIVATE key path, not the .pub: given a public key git's signer looks for the
+  # private half in an agent, and this mode exists precisely because there is none.
+  gc user.signingkey "$LOCAL_KEY"
+  gc --unset gpg.ssh.program 2>/dev/null || true
+  trust_key "$pub"
+  if [ "$fresh" = 1 ]; then echo "==> git-signing: made this box a signing key of its own"
+  else echo "==> git-signing: signing with this box's own key ($LOCAL_KEY)"; fi
+  echo
+  echo "    $pub"
+  echo
+  echo "    For 'Verified' on GitHub, add it there once as a SIGNING key:"
+  echo "      gh ssh-key add $LOCAL_KEY.pub --type signing --title \"$(hostname -s 2>/dev/null || hostname)\""
+  echo "    (or github.com > Settings > SSH and GPG keys > New SSH key > Key type: Signing Key)."
+  echo "    It is kept in this VM's login store, so a rebuild reuses it."
+}
+
+# ---- auth ---------------------------------------------------------------------------
+# "https" means: SSH-style GitHub remotes are rewritten to HTTPS and gh's token answers
+# for them. That rewrite is also the marker of the mode — nothing else to keep in sync.
+auth_mode() {
+  if git config --global --get-all 'url.https://github.com/.insteadOf' 2>/dev/null | grep -qxF 'git@github.com:'; then echo https
+  else echo ssh; fi
+}
+
+gh_has_token() { [ -n "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ] || { have gh && gh auth token >/dev/null 2>&1; }; }
+
+do_auth() {  # <ssh|https|"">
+  local mode="$1" ghbin
+  if [ -z "$mode" ]; then
+    # DOTENV_GIT_AUTH is how a devcontainer is told what the box around it uses; it has
+    # an agent socket either way, so the agent test alone would always say ssh there.
+    mode="${DOTENV_GIT_AUTH:-}"
+    case "$mode" in ssh|https) ;; *) if [ -n "$(agent_keys)" ]; then mode=ssh; else mode=https; fi ;; esac
+  fi
+  # Only the two rewrites this script adds — any other insteadOf of yours stays.
+  gc --unset-all 'url.https://github.com/.insteadOf' '^(git@github\.com:|ssh://git@github\.com/)$' 2>/dev/null || true
+  if [ "$mode" = https ]; then
+    gc --add 'url.https://github.com/.insteadOf' 'git@github.com:'
+    gc --add 'url.https://github.com/.insteadOf' 'ssh://git@github.com/'
+    if ghbin="$(command -v gh)"; then
+      # What `gh auth setup-git` writes, minus its insistence on being logged in first:
+      # the helper is consulted at push time, so it may be wired before the login —
+      # and inside a devcontainer the token only ever arrives per command, from dx.
+      gc --unset-all 'credential.https://github.com.helper' 2>/dev/null || true
+      gc --add 'credential.https://github.com.helper' ''
+      gc --add 'credential.https://github.com.helper' "!$ghbin auth git-credential"
+      if gh_has_token; then
+        echo "==> git-signing: git reaches GitHub over HTTPS with this box's gh token"
+      else
+        echo "==> git-signing: git will reach GitHub over HTTPS — log gh in to finish:"
+        echo "      gh auth login          (or: secrets login gh)"
+        echo "    Give this box a token of its own — a fine-grained one, limited to the"
+        echo "    repositories it works on — rather than one another machine also holds."
+      fi
+    else
+      echo "git-signing: no gh here — install it (devlite feature) or push will ask for a password" >&2
+    fi
+  else
+    # First contact with github.com would otherwise stop on a host-key question, which
+    # an unattended push cannot answer.
+    mkdir -p "$HOME/.ssh"; chmod 700 "$HOME/.ssh"
+    if ! grep -q '^github.com ' "$HOME/.ssh/known_hosts" 2>/dev/null && have ssh-keyscan; then
+      ssh-keyscan -t ed25519,rsa github.com >> "$HOME/.ssh/known_hosts" 2>/dev/null || true
+    fi
+    echo "==> git-signing: git reaches GitHub over SSH, through the agent"
+  fi
+}
+
+have git || die "git is not installed"
+cmd="${1:-}"; [ $# -gt 0 ] && shift || true
+
+case "$cmd" in
+  ""|-h|--help) usage 0 ;;
+
+  setup)
+    mode=""; pat="${DOTENV_SIGNING_KEY:-github}"; force=0
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --agent) mode=agent; shift
+                 if [ $# -gt 0 ] && [ "${1#-}" = "$1" ]; then pat="$1"; shift; fi ;;
+        --local) mode=local; shift ;;
+        --force) force=1; shift ;;
+        *) die "unknown option '$1' (setup [--agent [PATTERN] | --local] [--force])" ;;
+      esac
+    done
+    have ssh-keygen || die "ssh-keygen is not installed"
+    if [ -z "$mode" ] && [ "$force" = 0 ] && [ -n "$(gget user.signingkey)" ]; then
+      echo "==> git-signing: already set up ($(gget user.signingkey)) — 'git-signing setup --force' to redo"
+      exit 0
+    fi
+    mkdir -p "$HOME/.ssh"; chmod 700 "$HOME/.ssh"
+    if [ -z "$mode" ]; then
+      if [ -n "$(agent_keys)" ]; then mode=agent; else mode=local; fi
+    fi
+    case "$mode" in
+      agent) setup_agent "$pat" ;;
+      local) setup_local ;;
+    esac
+    gc commit.gpgsign true
+    gc tag.gpgsign true
+    [ -n "$(gget user.email)" ] \
+      || echo "git-signing: note — no git identity here yet (user.email); commits fail until there is one" >&2
+    # Auth follows signing: a box that signs through the agent pushes through it, and
+    # one with its own key pushes with its own token.
+    if [ -n "${DOTENV_GIT_AUTH:-}" ]; then do_auth ""
+    elif [ "$mode" = agent ]; then do_auth ssh
+    else do_auth https; fi
+    ;;
+
+  auth)
+    case "${1:-}" in
+      "")      do_auth "" ;;
+      --ssh)   do_auth ssh ;;
+      --https) do_auth https ;;
+      *) die "unknown option '$1' (auth [--ssh|--https])" ;;
+    esac
+    ;;
+
+  agent)
+    # A private ssh-agent at a FIXED path, holding this box's own key, for a box with no
+    # forwarded agent. `dx` bind-mounts the socket into a devcontainer: the container
+    # can then sign and authenticate with the key without the key ever being in it.
+    # Prints the socket path and nothing else.
+    have ssh-agent || die "ssh-agent is not installed"
+    state="${XDG_STATE_HOME:-$HOME/.local/state}/dotenv"
+    sock="$state/agent.sock"
+    mkdir -p "$state"; chmod 700 "$state"
+    rc=0; SSH_AUTH_SOCK="$sock" ssh-add -l >/dev/null 2>&1 || rc=$?
+    if [ "$rc" = 2 ]; then          # nothing listening: never started, or lost to a reboot
+      rm -f -- "$sock"
+      ssh-agent -a "$sock" >/dev/null
+      rc=1
+    fi
+    if [ "$rc" = 1 ] && [ -e "$LOCAL_KEY" ]; then
+      SSH_AUTH_SOCK="$sock" ssh-add -q "$LOCAL_KEY" 2>/dev/null || true
+    fi
+    printf '%s\n' "$sock"
+    ;;
+
+  status)
+    key="$(gget user.signingkey)"
+    echo "format:   $(gget gpg.format || true)"
+    echo "key:      ${key:-none}"
+    echo "signer:   $(v="$(gget gpg.ssh.program)"; echo "${v:-ssh-keygen (git default)}")"
+    echo "commits:  $(v="$(gget commit.gpgsign)"; echo "${v:-false}")"
+    echo "tags:     $(v="$(gget tag.gpgsign)"; echo "${v:-false}")"
+    echo "identity: $(gget user.name) <$(gget user.email)>"
+    if [ "$(auth_mode)" = https ]; then
+      if gh_has_token; then echo "auth:     https, gh token"; else echo "auth:     https — but gh is not logged in (gh auth login)"; fi
+    else
+      echo "auth:     ssh, $(agent_keys | grep -c . || true) key(s) in the agent"
+    fi
+    if [ -n "$key" ] && [ "${key#key::}" = "$key" ]; then
+      _f="${key/#\~/$HOME}"
+      if [ -e "$_f" ]; then
+        if have ssh-keygen; then echo "fingerpr: $(ssh-keygen -lf "$_f" 2>/dev/null || echo '?')"; fi
+      else
+        echo "          (!) $key does not exist — run: git-signing setup --force"
+      fi
+    fi
+    ;;
+
+  off) gc commit.gpgsign false; gc tag.gpgsign false; echo "==> git-signing: off (the key is kept — 'git-signing on')" ;;
+  on)
+    [ -n "$(gget user.signingkey)" ] || die "no signing key yet — run: git-signing setup"
+    gc commit.gpgsign true; gc tag.gpgsign true; echo "==> git-signing: on" ;;
+
+  *) die "unknown command '$cmd' (setup|auth|status|on|off|agent)" ;;
+esac

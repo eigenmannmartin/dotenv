@@ -3,44 +3,59 @@
 #
 #   vm new scratch                        throwaway box: shell only, fastest build
 #   vm new work --profile devlite         + neovim/LazyVim, lazygit, node, devcontainer
-#   vm new box  --profile dev             + the container clients (lazydocker, dive)
 #   vm new hsg  --profile vpn             + openconnect/cisco-vpn (`cisco-vpn --help`)
 #   vm new lab  --profile k8s --profile vpn   profiles COMBINE — so does --profile k8s,vpn
-#   vm new big  --profile full --cpus 8 --memory 16 --disk 120
 #   vm new work --mount ~/code --mount ~/notes:ro     share just these dirs
-#   vm new box  --profile ai              + claude code & codex CLIs
-#   vm proxy hsg [port]                   SOCKS5 on :1080 — browse via that VM's VPN
-#     …runs in the background: vm proxy status | vm proxy stop [name] | --foreground
-#   vm proxy ensure hsg                   start it only if it is not already alive
+#   vm new box  --profile ai              + claude code & codex CLIs — ISOLATED, see below
+#   vm new box  --profile ai,op --op-token op://Private/box-sa/credential
+#   vm new big  --profile full --cpus 8 --memory 16 --disk 120 --autostart
+#
+#   vm ls | vm shell <name> [cmd…] | vm ssh <name> [-t] [cmd…] | vm start|stop|rm <name>
 #   vm resize work --cpus 8 --memory 16   change a VM after the fact (disk can only grow)
-#   vm ssh work -t claude                 -t gives a pty, which full-screen TUIs need
-#   vm ls | vm shell <name> [cmd…] | vm ssh <name> | vm stop <name> | vm rm <name>
+#   vm rebuild work [new-options…]        delete + recreate with the options it was made with
+#   vm autostart work [on|off]            start the VM when you log in to the Mac
+#   vm update [name…|--all] [--system] [--clean]   pull dotfiles + apply; apt upgrade; free disk
+#   vm doctor [name…|--all]               disk, pending updates, reboot-needed, logins, signing
+#   vm prune                              drop Lima's download cache on the host
+#
+#   vm proxy hsg [port]                   SOCKS5 on :1080 — browse via that VM's VPN
+#   vm proxy open hsg [url]               …and a Chrome window that uses it (own profile)
+#   vm proxy autostart hsg [port]         keep it up: at login, and re-checked every minute
+#   vm proxy ensure hsg | status | stop [name] | autostart off hsg | hsg --foreground
 #
 # Profiles map to DOTENV_FEATURES, which is what actually decides the package set:
 #   min core | devlite core,devlite | dev +dev | k8s +k8s | vpn +vpn | ai +ai
-#   docker +docker | full all
-# (everything except min implies devlite — the editor/toolchain half; `dev` adds the
-#  container clients on top, and OrbStack is macOS-only so a VM wants `docker` for the
-#  engine itself)
-# --profile and --features may both be repeated and/or comma-separated; everything
-# unions together and is de-duplicated, so k8s+vpn gives one VM with both.
+#   docker +docker | op core,op (1Password CLI) | full all
+# (everything except min/op implies devlite; --profile and --features may be repeated
+#  and/or comma-separated, and everything unions together.)
 #
-# Your home directory is NOT shared (that is why the template does not use
-# template://ubuntu). Share directories explicitly with --mount, writable unless you
-# say :ro; put the ones you always want in ~/.config/dotenv/vm-mounts, one per line.
-# Logins (atuin, gh, op…) are shared through one small host directory so they survive
-# a rebuild — see --persist and `dotenv-persist` inside the VM. Claude Code is not:
-# each VM logs in and keeps its sessions on its own.
+# Size follows the profile (core 2 cpu/2 GiB/20 GiB … ai 4/8/60, docker 4/8/80), capped
+# to this Mac; --cpus/--memory/--disk win, ~/.config/dotenv/vm-sizes changes the table.
+#
+# Your home directory is NOT shared. Share directories explicitly with --mount, writable
+# unless you say :ro; the ones you always want go in ~/.config/dotenv/vm-mounts.
+#
+# Logins (atuin, gh, op…) live in a small host directory so they survive a rebuild:
+#   --logins shared   one store for every such VM: log in once, anywhere   (the default)
+#   --logins own      a store only THIS VM sees: survives its rebuild, shared with no one
+#   --logins none     nothing leaves the VM                  (--persist DIR picks a path)
+# A VM with the `ai` feature is ISOLATED by default: --logins own, and the Mac's SSH
+# agent is NOT forwarded into it — an agent gets its own gh token, its own 1Password
+# service account and its own signing key, never yours. --logins shared and
+# --forward-agent opt back in, one at a time.
 set -euo pipefail
 
 TEMPLATE="${VM_TEMPLATE:-dotenv}"        # ~/.lima/_templates/dotenv.yaml
 # Order matters: canonical_features() emits in this order, and devlite must precede
 # dev so the frozen DOTENV_FEATURES reads like the layering it describes.
-KNOWN_FEATURES="core devlite dev k8s vpn ai docker"   # keep in sync with home/.chezmoi.toml.tmpl
+KNOWN_FEATURES="core devlite dev k8s vpn ai docker op"   # keep in sync with home/.chezmoi.toml.tmpl
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/dotenv"
 MOUNTS_FILE="$CONFIG_DIR/vm-mounts"
 DEFAULT_PERSIST="${XDG_DATA_HOME:-$HOME/.local/share}/dotenv/vm-logins"
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/dotenv"   # proxy control sockets
+SIZES_FILE="$CONFIG_DIR/vm-sizes"
+RECORD_DIR="$CONFIG_DIR/vms"             # how each VM was created, for `vm rebuild`
+LIMA_DIR="${LIMA_HOME:-$HOME/.lima}"
 
 have() { command -v "$1" >/dev/null 2>&1; }
 die()  { echo "vm: $*" >&2; exit 1; }
@@ -78,7 +93,7 @@ seed_git_identity() {
   echo "    git identity: ${name:-?} <${email:-?}> (from this machine)"
 }
 
-usage() { sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,45p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 # Accumulator so repeated flags compose instead of overwriting each other.
 FEATURES=""
@@ -105,8 +120,10 @@ add_profile() {
     # feature is what puts on the box.
     ai)        add_feature core; add_feature devlite; add_feature ai ;;
     docker)    add_feature core; add_feature devlite; add_feature dev; add_feature docker ;;
+    # The 1Password CLI needs nothing from devlite, so `op` alone stays a small box.
+    op|secrets) add_feature core; add_feature op ;;
     full|all)  for _f in $KNOWN_FEATURES; do add_feature "$_f"; done ;;
-    *)         die "unknown profile '$1' (min|devlite|dev|k8s|vpn|ai|docker|full)" ;;
+    *)         die "unknown profile '$1' (min|devlite|dev|k8s|vpn|ai|docker|op|full)" ;;
   esac
 }
 
@@ -166,6 +183,123 @@ load_default_mounts() {
   return 0   # a trailing blank line would otherwise make the loop (and us) return 1
 }
 
+# ---- sizing -------------------------------------------------------------------------
+# Lima's own default is 4 cpus / 4 GiB / 100 GiB for everything, which is too much for
+# a shell-only scratch box and too little for one running an agent plus a toolchain.
+# So the size follows the features: each has a row, and a VM gets the largest value in
+# each column across the features it has. Rows in ~/.config/dotenv/vm-sizes
+# ("<feature> <cpus> <memory GiB> <disk GiB>") replace the built-in ones.
+#
+# The disk is sparse — the number is a ceiling, not an allocation — but it can never be
+# shrunk afterwards, which is why these start small: `vm resize` grows it in seconds.
+BUILTIN_SIZES='
+core    2 2 20
+devlite 2 4 30
+dev     2 4 40
+k8s     2 4 40
+vpn     2 4 30
+ai      4 8 60
+docker  4 8 80
+op      2 2 20
+'
+size_row() {  # <feature> -> "cpus memory disk"
+  local f="$1" row=""
+  if [ -r "$SIZES_FILE" ]; then
+    row="$(awk -v f="$f" '$1 == f { print $2, $3, $4 }' "$SIZES_FILE" | tail -1)"
+  fi
+  [ -n "$row" ] || row="$(printf '%s' "$BUILTIN_SIZES" | awk -v f="$f" '$1 == f { print $2, $3, $4 }')"
+  printf '%s' "$row"
+}
+host_cpus() { sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4; }
+host_mem_gib() {
+  local b
+  if b="$(sysctl -n hw.memsize 2>/dev/null)" && [ -n "$b" ]; then echo $(( b / 1073741824 ))
+  elif [ -r /proc/meminfo ]; then awk '/^MemTotal:/ { print int($2 / 1048576) }' /proc/meminfo
+  else echo 16; fi
+}
+# Sets AUTO_CPUS / AUTO_MEM / AUTO_DISK for the current $FEATURES.
+auto_size() {
+  local f row c m d hc hm
+  AUTO_CPUS=1; AUTO_MEM=1; AUTO_DISK=10
+  for f in $FEATURES; do
+    row="$(size_row "$f")"
+    [ -n "$row" ] || continue
+    # shellcheck disable=SC2086
+    set -- $row
+    c="${1:-}"; m="${2:-}"; d="${3:-}"
+    [ -n "$c" ] && [ -n "$m" ] && [ -n "$d" ] \
+      || die "$SIZES_FILE: bad row for '$f' — want: $f <cpus> <memory GiB> <disk GiB>"
+    case "$c$m$d" in
+      *[!0-9]*) die "$SIZES_FILE: bad row for '$f' — whole numbers only: $f <cpus> <memory GiB> <disk GiB>" ;;
+    esac
+    if [ "$c" -gt "$AUTO_CPUS" ]; then AUTO_CPUS="$c"; fi
+    if [ "$m" -gt "$AUTO_MEM" ];  then AUTO_MEM="$m"; fi
+    if [ "$d" -gt "$AUTO_DISK" ]; then AUTO_DISK="$d"; fi
+  done
+  # Never size a VM past the Mac it runs on: all the cores is fine (they are shared),
+  # but more than half the RAM starves the host the moment the guest fills its page cache.
+  hc="$(host_cpus)"; hm="$(host_mem_gib)"
+  if [ "$AUTO_CPUS" -gt "$hc" ]; then AUTO_CPUS="$hc"; fi
+  if [ "$hm" -ge 2 ] && [ "$AUTO_MEM" -gt $(( hm / 2 )) ]; then AUTO_MEM=$(( hm / 2 )); fi
+  return 0
+}
+
+# ---- instances ----------------------------------------------------------------------
+vm_cfg() { printf '%s/%s/ssh.config' "$LIMA_DIR" "$1"; }
+vm_status() { limactl list --format '{{.Name}} {{.Status}}' 2>/dev/null | awk -v n="$1" '$1 == n { print $2 }'; }
+running_vms() { limactl list --format '{{.Name}} {{.Status}}' 2>/dev/null | awk '$2 == "Running" { print $1 }'; }
+
+# Run a command in the guest over Lima's own ssh config — the same route `vm ssh`
+# takes, and unlike `limactl shell` it does not try to cd into the host's cwd first.
+# A pty only when we have one ourselves, so piped output stays free of CRs.
+guest_run() {  # <name> <command string>
+  local name="$1" cmd="$2" t="-T"
+  if [ -t 0 ] && [ -t 1 ]; then t="-t"; fi
+  ssh -F "$(vm_cfg "$name")" "$t" -o LogLevel=ERROR "lima-$name" "$cmd"
+}
+
+# Expand "[name…|--all]" into NAMES (running instances only) and leave the remaining
+# flags in REST. A stopped VM is skipped with a note rather than started behind your back.
+NAMES=""; REST=""
+pick_vms() {
+  local all=0 a st
+  NAMES=""; REST=""
+  for a in "$@"; do
+    case "$a" in
+      --all|-a) all=1 ;;
+      -*)       REST="${REST:+$REST }$a" ;;
+      *)        st="$(vm_status "$a")"
+                [ -n "$st" ] || die "no such VM '$a' (vm ls)"
+                if [ "$st" = Running ]; then NAMES="${NAMES:+$NAMES }$a"
+                else echo "vm: '$a' is $st — skipped (vm start $a)" >&2; fi ;;
+    esac
+  done
+  if [ "$all" = 1 ]; then NAMES="$(running_vms | tr '\n' ' ')"; fi
+  return 0
+}
+
+# Lima >= 2.2 has `autostart enable|disable`; before that the same thing was spelled
+# `start-at-login --enabled=…`, which 2.2 deprecates. Both install a LaunchAgent.
+set_autostart() {  # <name> <on|off>
+  local name="$1" on="$2"
+  if limactl autostart --help >/dev/null 2>&1; then
+    if [ "$on" = on ]; then limactl autostart enable "$name"; else limactl autostart disable "$name"; fi
+  else
+    if [ "$on" = on ]; then limactl start-at-login --enabled=true "$name"
+    else limactl start-at-login --enabled=false "$name"; fi
+  fi
+}
+
+# Our own LaunchAgent, for the proxy (Lima's autostart only covers the VM itself).
+proxy_agent_label() { printf 'dotenv.vm-proxy.%s' "$1"; }
+proxy_agent_plist() { printf '%s/Library/LaunchAgents/%s.plist' "$HOME" "$(proxy_agent_label "$1")"; }
+proxy_agent_off() {  # <name> — returns 1 when there was none
+  local plist; plist="$(proxy_agent_plist "$1")"
+  [ -e "$plist" ] || return 1
+  launchctl bootout "gui/$(id -u)/$(proxy_agent_label "$1")" 2>/dev/null || true
+  rm -f -- "$plist"
+}
+
 cmd="${1:-}"; [ $# -gt 0 ] && shift || true
 
 # Checked after --help so the usage text still works on a box without Lima.
@@ -179,9 +313,15 @@ case "$cmd" in
 
   new|create)
     name="${1:-}"; [ -n "$name" ] && [ "${name#-}" = "$name" ] || die "usage: vm new <name> [options]"
+    case "$name" in */*|.*) die "'$name' is not a usable VM name" ;; esac
     shift
+    # Kept verbatim for `vm rebuild`. One per line, so an option value may contain
+    # anything but a newline; nothing secret is ever among them (--op-token takes a
+    # reference, and refuses a literal token for exactly this reason).
+    orig_args="$(for _a in "$@"; do printf '%s\n' "$_a"; done)"
     cpus=""; memory=""; disk=""; repo=""; ref=""
-    persist="$DEFAULT_PERSIST"; use_default_mounts=1
+    logins=""; persist=""; use_default_mounts=1
+    agent=""; autostart=0; signing=1; op_token_ref=""
     while [ $# -gt 0 ]; do
       case "$1" in
         # Commas become spaces so `--profile k8s,vpn` and `--profile k8s --profile vpn`
@@ -197,8 +337,23 @@ case "$cmd" in
         # Paths can contain commas, so --mount does NOT split on them.
         --mount|-m) add_mount "${2:?--mount needs a directory}"; shift 2 ;;
         --no-mounts)  use_default_mounts=0; shift ;;
-        --persist)    persist="${2:?--persist needs a directory}"; shift 2 ;;
-        --no-persist) persist=""; shift ;;
+        --logins)
+          logins="${2:?--logins needs shared|own|none}"
+          case "$logins" in shared|own|none) ;; *) die "--logins: '$logins' is not shared|own|none" ;; esac
+          shift 2 ;;
+        --persist)    persist="${2:?--persist needs a directory}"; logins="dir"; shift 2 ;;
+        --no-persist) logins="none"; shift ;;
+        --forward-agent)    agent=1; shift ;;
+        --no-forward-agent) agent=0; shift ;;
+        --autostart)  autostart=1; shift ;;
+        --no-signing) signing=0; shift ;;
+        --op-token)
+          op_token_ref="${2:?--op-token needs an op:// reference}"
+          case "$op_token_ref" in
+            op://*) ;;
+            *) die "--op-token takes a REFERENCE (op://vault/item/field), not the token itself" ;;
+          esac
+          shift 2 ;;
         --cpus)    cpus="${2:?}"; shift 2 ;;
         --memory)  memory="${2:?}"; shift 2 ;;
         --disk)    disk="${2:?}"; shift 2 ;;
@@ -212,7 +367,29 @@ case "$cmd" in
     [ -n "$FEATURES" ] || add_feature core
     features="$(canonical_features)"
 
-    [ "$use_default_mounts" = 1 ] && load_default_mounts
+    # An agent box is isolated unless told otherwise. What the two halves protect:
+    #  - its own login store, so the gh token / 1Password service account an agent can
+    #    read are ones minted for THAT box (and scoped accordingly), not the ones every
+    #    other VM uses — and revoking one box's access touches nothing else;
+    #  - no forwarded SSH agent, because that hands the guest every key in the Mac's
+    #    1Password agent: push to any repo you can push to, sign as you.
+    isolated=0
+    case " $FEATURES " in *" ai "*) isolated=1 ;; esac
+    if [ -z "$logins" ]; then
+      if [ "$isolated" = 1 ]; then logins=own; else logins=shared; fi
+    fi
+    if [ -z "$agent" ]; then
+      if [ "$isolated" = 1 ]; then agent=0; else agent=1; fi
+    fi
+    case "$logins" in
+      shared) persist="$DEFAULT_PERSIST" ;;
+      # A sibling of the shared store, never inside it: the mount is the boundary, and a
+      # directory under vm-logins/ would be readable from every VM that mounts that.
+      own)    persist="$DEFAULT_PERSIST.d/$name" ;;
+      none)   persist="" ;;
+    esac
+
+    if [ "$use_default_mounts" = 1 ]; then load_default_mounts; fi
 
     # We own this directory, so create it rather than making the user do it first.
     # 0700 because it ends up holding session tokens and API keys.
@@ -223,6 +400,27 @@ case "$cmd" in
       seed_git_identity "$persist"
     fi
 
+    # The service-account token for this box, fetched by the Mac's own (Touch ID) op
+    # and dropped where `secrets` in the guest reads it. The token lives in 1Password
+    # and in the VM's store, and nowhere in between: not on argv, not in the record.
+    if [ -n "$op_token_ref" ]; then
+      [ -n "$persist" ] || die "--op-token needs a login store to put the token in (not --logins none)"
+      have op || die "--op-token: no 1Password CLI on this machine (brew install --cask 1password-cli)"
+      _tokfile="$persist/.config/dotenv/op-service-account-token"
+      mkdir -p "$(dirname "$_tokfile")"
+      ( umask 077; op read "$op_token_ref" > "$_tokfile.new" ) \
+        || { rm -f -- "$_tokfile.new"; die "--op-token: could not read $op_token_ref"; }
+      [ -s "$_tokfile.new" ] || { rm -f -- "$_tokfile.new"; die "--op-token: $op_token_ref is empty"; }
+      mv "$_tokfile.new" "$_tokfile"
+    fi
+
+    auto_size
+    size_note="from the profile"
+    if [ -n "$cpus$memory$disk" ]; then size_note="flags over the profile"; fi
+    [ -n "$cpus" ]   || cpus="$AUTO_CPUS"
+    [ -n "$memory" ] || memory="$AUTO_MEM"
+    [ -n "$disk" ]   || disk="$AUTO_DISK"
+
     # --param is rejected outright for keys the template does not declare, so a
     # typo here fails loudly at create time rather than silently doing nothing.
     set -- --name="$name" --param "Features=$features"
@@ -230,15 +428,17 @@ case "$cmd" in
     [ -n "$ref" ]  && set -- "$@" --param "Ref=$ref"
     # Lima keeps the host path inside the guest, so this is also the guest path.
     [ -n "$persist" ] && set -- "$@" --param "PersistDir=$persist"
-    [ -n "$cpus" ]   && set -- "$@" --cpus="$cpus"
-    [ -n "$memory" ] && set -- "$@" --memory="$memory"
-    [ -n "$disk" ]   && set -- "$@" --disk="$disk"
+    set -- "$@" --cpus="$cpus" --memory="$memory" --disk="$disk"
+    # The template forwards the agent; a bool cannot be a param, so turn it off with a
+    # yq edit of the instance config instead.
+    [ "$agent" = 0 ] && set -- "$@" --set '.ssh.forwardAgent = false'
     # --mount appends to the template's mounts (and de-dupes by location); it may
     # NOT be combined with --mount-none, which is why the template ships without a
     # home mount instead of us clearing one here.
     for _m in ${MOUNTS+"${MOUNTS[@]}"}; do set -- "$@" --mount "$_m"; done
 
     echo "==> vm: creating '$name' (features: $features)"
+    echo "    size:   $cpus cpus, $memory GiB memory, $disk GiB disk ($size_note; 'vm resize $name' later)"
     # ${MOUNTS[*]-} rather than ${#MOUNTS[@]}: macOS still ships bash 3.2, where an
     # empty array under `set -u` is a minefield.
     if [ -n "${MOUNTS[*]-}" ]; then
@@ -246,12 +446,121 @@ case "$cmd" in
     else
       echo "    mounts: none (home is not shared — use --mount or $MOUNTS_FILE)"
     fi
+    case "$logins" in
+      shared) echo "    logins: shared with every other shared-login VM ($persist)" ;;
+      own)    echo "    logins: this VM only ($persist)" ;;
+      dir)    echo "    logins: $persist" ;;
+      none)   echo "    logins: not kept — they die with the VM" ;;
+    esac
+    if [ "$agent" = 1 ]; then echo "    ssh agent: the Mac's is forwarded (push and signing use your keys)"
+    else echo "    ssh agent: not forwarded — this VM gets a key of its own (git-signing)"; fi
     # --tty=false: never drop into the interactive template picker.
     # The readiness probe in the template is what makes a failed bootstrap fail here.
     limactl start --tty=false "$@" "template://$TEMPLATE"
+
+    mkdir -p "$RECORD_DIR"
+    printf '%s\n' "$orig_args" > "$RECORD_DIR/$name"
+
+    if [ "$autostart" = 1 ]; then
+      set_autostart "$name" on || echo "vm: could not enable autostart — try: vm autostart $name" >&2
+    fi
+
+    # Commit signing, done from here rather than in provisioning because only an ssh
+    # session carries the forwarded agent — cloud-init never sees it. With an agent it
+    # picks your GitHub key out of it; without one it makes this VM a key of its own
+    # and prints the public half to register. Never fatal: the VM is built either way.
+    if [ "$signing" = 1 ]; then
+      echo
+      # shellcheck disable=SC2016
+      guest_run "$name" 'exec "$HOME/.local/bin/git-signing" setup' \
+        || echo "vm: commit signing not set up — run 'git-signing setup' in the VM" >&2
+    fi
     echo
     echo "==> vm: '$name' ready — enter it with: vm shell $name"
     ;;
+
+  rebuild)
+    # Delete and recreate with the options the VM was created with. What survives is
+    # exactly what was designed to: the login store, anything on a --mount, and nothing
+    # else — which is the point when a box has drifted or the template has moved on.
+    [ $# -ge 1 ] || die "usage: vm rebuild <name> [-y] [extra 'vm new' options…]"
+    name="$1"; shift
+    yes=0
+    case "${1:-}" in -y|--yes) yes=1; shift ;; esac
+    rec="$RECORD_DIR/$name"
+    [ -r "$rec" ] || die "no record of how '$name' was created — it predates 'vm rebuild'. Recreate it once by hand: vm rm $name && vm new $name …"
+    args=()
+    while IFS= read -r _l || [ -n "$_l" ]; do
+      if [ -n "$_l" ]; then args+=("$_l"); fi
+    done < "$rec"
+    echo "==> vm: rebuild '$name' as: vm new $name ${args[*]-} $*"
+    if [ "$yes" = 0 ]; then
+      [ -t 0 ] || die "refusing to delete '$name' with no terminal to confirm on — pass -y"
+      printf "    this DELETES the VM's disk (its login store and --mount dirs are kept). Continue? [y/N] "
+      read -r _ans
+      case "$_ans" in y|Y|yes) ;; *) die "aborted" ;; esac
+    fi
+    if [ -n "$(vm_status "$name")" ]; then
+      set_autostart "$name" off >/dev/null 2>&1 || true   # `new` re-enables it if recorded
+      limactl delete --force "$name"
+    fi
+    # Later options win in `vm new`, so extras given here override the recorded ones —
+    # and are recorded in turn, since new writes the record from what it was handed.
+    # Through $BASH rather than relying on the exec bit: by now the old VM is gone, so
+    # this is the one line in the script that must not fail for a silly reason.
+    exec "$BASH" "$0" new "$name" ${args+"${args[@]}"} "$@"
+    ;;
+
+  autostart)
+    [ $# -ge 1 ] || die "usage: vm autostart <name> [on|off]"
+    name="$1"; mode="${2:-on}"
+    case "$mode" in on|off) ;; *) die "usage: vm autostart <name> [on|off]" ;; esac
+    [ -n "$(vm_status "$name")" ] || die "no such VM '$name' (vm ls)"
+    set_autostart "$name" "$mode"
+    echo "==> vm: '$name' autostart $mode"
+    ;;
+
+  update|upgrade)
+    # Bring VMs up to date without shelling into each: the dotfiles (git pull + chezmoi
+    # apply, which also installs whatever a feature gained), optionally the system
+    # packages, optionally a disk clean. All of it is `dotenv-maint` in the guest; this
+    # only fans out. A VM that predates that script gets a plain `chezmoi update`, which
+    # delivers it for next time.
+    [ $# -ge 1 ] || die "usage: vm update [name…|--all] [--system] [--clean]"
+    pick_vms "$@"
+    for _f in $REST; do
+      case "$_f" in --system|--clean) ;; *) die "unknown option '$_f' (vm update [name…|--all] [--system] [--clean])" ;; esac
+    done
+    [ -n "$NAMES" ] || die "no running VM to update"
+    failed=""
+    for name in $NAMES; do
+      echo "==> vm: updating '$name'"
+      # shellcheck disable=SC2016
+      guest_run "$name" 'if [ -x "$HOME/.local/bin/dotenv-maint" ]; then exec "$HOME/.local/bin/dotenv-maint" update '"$REST"'; else exec "$HOME/.local/bin/chezmoi" update; fi' \
+        || failed="${failed:+$failed }$name"
+    done
+    [ -z "$failed" ] || die "update failed in: $failed"
+    ;;
+
+  doctor)
+    [ $# -ge 1 ] || set -- --all
+    limactl list
+    pick_vms "$@"
+    for name in $NAMES; do
+      echo
+      echo "==> $name"
+      # shellcheck disable=SC2016
+      guest_run "$name" 'if [ -x "$HOME/.local/bin/dotenv-maint" ]; then exec "$HOME/.local/bin/dotenv-maint" status; else echo "  no dotenv-maint here yet — run: vm update '"$name"'"; fi' || true
+      if [ -r "$RECORD_DIR/$name" ]; then
+        echo "  created with:  vm new $name $(tr '\n' ' ' < "$RECORD_DIR/$name")"
+      else
+        echo "  created with:  unknown (predates 'vm rebuild')"
+      fi
+    done
+    ;;
+
+  # Lima caches every image and archive it ever downloaded; nothing else trims it.
+  prune) limactl prune "$@" ;;
 
   resize)
     # cpus/memory/disk are baked into the instance yaml at creation, so changing them
@@ -279,14 +588,32 @@ case "$cmd" in
   shell|sh)  [ $# -ge 1 ] || die "usage: vm shell <name> [command…]"; exec limactl shell "$@" ;;
   stop)      [ $# -ge 1 ] || die "usage: vm stop <name>"; exec limactl stop "$@" ;;
   start)     [ $# -ge 1 ] || die "usage: vm start <name>"; exec limactl start "$@" ;;
-  rm|delete) [ $# -ge 1 ] || die "usage: vm rm <name>"; exec limactl delete "$@" ;;
+  rm|delete)
+    [ $# -ge 1 ] || die "usage: vm rm <name>"
+    # Before the delete, while the instance it refers to still exists: a login item
+    # pointing at a VM that is gone would fail at every login from then on.
+    for _n in "$@"; do
+      case "$_n" in -*|"") continue ;; esac
+      set_autostart "$_n" off >/dev/null 2>&1 || true
+    done
+    limactl delete "$@"
+    for _n in "$@"; do
+      case "$_n" in -*|"") continue ;; esac
+      rm -f -- "$RECORD_DIR/$_n"
+      proxy_agent_off "$_n" 2>/dev/null || true
+      if [ -d "$DEFAULT_PERSIST.d/$_n" ]; then
+        echo "vm: kept the logins of '$_n' in $DEFAULT_PERSIST.d/$_n"
+        echo "    a new VM of that name picks them up; delete the directory to forget them"
+      fi
+    done
+    ;;
 
   ssh)
     # Lima writes a per-instance ssh.config; with ssh-over-vsock (the default on
     # macOS/vz since Lima 2.0) there may be no forwarded TCP port to target, so
     # always go through that file rather than guessing host/port.
     name="${1:?usage: vm ssh <name> [-t] [command…]}"; shift
-    cfg="${LIMA_HOME:-$HOME/.lima}/$name/ssh.config"
+    cfg="$(vm_cfg "$name")"
     [ -f "$cfg" ] || die "no ssh config for '$name' — is it running?"
     # -t has to precede the hostname to reach ssh at all, so hoist it here. Needed for
     # full-screen TUIs run as a one-shot command (claude, codex, k9s, nvim): without a
@@ -320,7 +647,7 @@ case "$cmd" in
     # connection. No pid to go stale, and no risk of signalling an unrelated ssh.
     proxy_ctl()  { printf '%s/proxy-%s.sock' "$STATE_DIR" "$1"; }
     proxy_port_file() { printf '%s/proxy-%s.port' "$STATE_DIR" "$1"; }
-    proxy_cfg()  { printf '%s/%s/ssh.config' "${LIMA_HOME:-$HOME/.lima}" "$1"; }
+    proxy_cfg()  { vm_cfg "$1"; }
     proxy_alive() {  # <name> -> prints ssh's "Master running (pid=N)" on success
       local n="$1"
       [ -S "$(proxy_ctl "$n")" ] || return 1
@@ -345,7 +672,77 @@ case "$cmd" in
     psub="${1:-}"
     case "$psub" in
       ""|-h|--help)
-        die "usage: vm proxy <name> [port] [--foreground] | vm proxy ensure <name> [port] | vm proxy status | vm proxy stop [name]" ;;
+        die "usage: vm proxy <name> [port] [--foreground] | ensure <name> [port] [--quiet] | open <name> [url] | autostart <name> [port] | autostart off <name> | status | stop [name]" ;;
+
+      open)
+        # The how-to that `vm proxy <name>` prints, as a command: make sure the proxy
+        # is up, then a Chrome window that uses it. The profile directory is kept
+        # (state dir, not /tmp), so intranet logins survive between sessions — and it
+        # is separate from your normal profile, so only this window rides the VPN.
+        shift
+        name="${1:?usage: vm proxy open <name> [url…]}"; shift
+        [ "$(uname -s)" = Darwin ] || die "vm proxy open drives Chrome on macOS — elsewhere point a browser at the port yourself"
+        "$0" proxy ensure "$name"
+        port="$(cat "$(proxy_port_file "$name")")"
+        exec open -na "Google Chrome" --args --user-data-dir="$STATE_DIR/chrome-$name" \
+          --proxy-server="socks5://127.0.0.1:$port" "$@"
+        ;;
+
+      autostart)
+        # A LaunchAgent that runs `vm proxy ensure` at login and once a minute after.
+        # The interval is the half that matters: ensure is a no-op while the proxy is
+        # alive and replaces it once ServerAlive has turned a wedged one into a dead
+        # one, so after a sleep the proxy is back before you have noticed it was gone.
+        # While the VM is down ensure simply fails, quietly, until it is back.
+        shift
+        [ "$(uname -s)" = Darwin ] || die "vm proxy autostart uses launchd — macOS only"
+        if [ "${1:-}" = off ]; then
+          name="${2:?usage: vm proxy autostart off <name>}"
+          if proxy_agent_off "$name"; then echo "==> vm: proxy autostart for '$name' off (the proxy itself keeps running — vm proxy stop $name)"
+          else echo "vm: no proxy autostart for '$name'"; fi
+          exit 0
+        fi
+        if [ $# -eq 0 ]; then
+          found=0
+          for _pl in "$HOME/Library/LaunchAgents/$(proxy_agent_label '')"*.plist; do
+            [ -e "$_pl" ] || continue
+            found=1; _n="${_pl##*/"$(proxy_agent_label '')"}"; echo "${_n%.plist}"
+          done
+          if [ "$found" = 0 ]; then echo "vm: no proxy autostarts (vm proxy autostart <name> [port])"; fi
+          exit 0
+        fi
+        name="$1"; port="${2:-}"
+        case "$port" in *[!0-9]*) die "usage: vm proxy autostart <name> [port]" ;; esac
+        [ -n "$(vm_status "$name")" ] || die "no such VM '$name' (vm ls)"
+        self="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+        plist="$(proxy_agent_plist "$name")"
+        mkdir -p "$(dirname "$plist")" "$STATE_DIR"
+        proxy_agent_off "$name" || true
+        # launchd starts jobs with a bare PATH — no Homebrew — and `vm` needs limactl.
+        {
+          echo '<?xml version="1.0" encoding="UTF-8"?>'
+          echo '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">'
+          echo '<plist version="1.0"><dict>'
+          echo "  <key>Label</key><string>$(proxy_agent_label "$name")</string>"
+          echo '  <key>ProgramArguments</key><array>'
+          for _a in "$self" proxy ensure "$name" ${port:+"$port"} --quiet; do
+            echo "    <string>$_a</string>"
+          done
+          echo '  </array>'
+          echo '  <key>EnvironmentVariables</key><dict>'
+          echo "    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>"
+          if [ -n "${LIMA_HOME:-}" ]; then echo "    <key>LIMA_HOME</key><string>$LIMA_HOME</string>"; fi
+          echo '  </dict>'
+          echo '  <key>RunAtLoad</key><true/>'
+          echo '  <key>StartInterval</key><integer>60</integer>'
+          echo "  <key>StandardErrorPath</key><string>$STATE_DIR/proxy-$name.log</string>"
+          echo '</dict></plist>'
+        } > "$plist"
+        launchctl bootstrap "gui/$(id -u)" "$plist" || die "launchctl would not load $plist"
+        echo "==> vm: proxy for '$name' now starts at login and is re-checked every minute"
+        echo "    (pair it with 'vm autostart $name' so the VM is there to proxy through;"
+        echo "     'vm proxy autostart off $name' undoes this, errors land in $STATE_DIR/proxy-$name.log)"
+        exit 0 ;;
 
       status)
         found=0
@@ -393,10 +790,13 @@ EOF
     esac
 
     name="$psub"; shift
-    port=""; foreground=0
+    port=""; foreground=0; quiet=0
     while [ $# -gt 0 ]; do
       case "$1" in
         --foreground) foreground=1; shift ;;
+        # For the LaunchAgent: say nothing when there was nothing to do, so a
+        # minutely run leaves no trace unless something is actually wrong.
+        --quiet|-q)   quiet=1; shift ;;
         [0-9]*)       port="$1"; shift ;;
         *)            die "unknown option '$1' (vm proxy <name> [port] [--foreground])" ;;
       esac
@@ -410,6 +810,9 @@ EOF
       [ -n "$port" ] || port=1080
     fi
     cfg="$(proxy_cfg "$name")"
+    # The minutely LaunchAgent run against a VM that is simply switched off: not an
+    # error, and not worth a log line every sixty seconds until it is back.
+    if [ "$quiet" = 1 ] && [ "$(vm_status "$name")" != Running ]; then exit 0; fi
     [ -f "$cfg" ] || die "no ssh config for '$name' — is it running?"
 
     if [ "$foreground" = 0 ]; then
@@ -420,7 +823,7 @@ EOF
           # would then point curl/browser at a port nothing listens on.
           [ -n "$req_port" ] && [ "$req_port" != "$cur" ] \
             && die "proxy for '$name' is already up on 127.0.0.1:$cur, not :$req_port — vm proxy stop $name first"
-          echo "==> vm: proxy for '$name' already up (127.0.0.1:$cur)"
+          if [ "$quiet" = 0 ]; then echo "==> vm: proxy for '$name' already up (127.0.0.1:$cur)"; fi
           exit 0
         fi
         die "a proxy for '$name' is already running (vm proxy status)"

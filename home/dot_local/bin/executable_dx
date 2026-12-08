@@ -1,30 +1,92 @@
 #!/usr/bin/env bash
-# dx — run a command inside the current repo's devcontainer (Claude stays on the host; git/build/test
-# run in the container, where commit signing + push go through the forwarded host 1Password agent).
+# dx — run a command inside the current repo's devcontainer. The agent (or you) stays
+# outside; git/build/test run in the container, and commits made there are signed and
+# pushed with whatever THIS box signs and pushes with:
 #
-#   dx git commit -m "msg"     # signs via 1Password (approve the popup) — run in the FOREGROUND
-#   dx git push                # SSH push via the forwarded 1Password agent
+#   Mac (OrbStack)        the 1Password agent, via the engine's magic socket
+#   VM, forwarded agent   the same agent, one hop further — the socket Lima forwarded
+#   VM, isolated (ai)     the VM's own key, through a local agent, + its own gh token
+#
+# In every case the container gets a socket, never a key.
+#
+#   dx git commit -m "msg"     # signed. With 1Password that is a popup on the Mac — run
+#                              # it in the FOREGROUND, or nobody is there to approve it
+#   dx git push
 #   dx npm test                # or any project dependency available in the container
+#   dx --rebuild [cmd…]        # recreate the container (after an agent-socket change)
 #
 # Brings the container up on first use. Repos need a .devcontainer/ (copy dotenv's as a template).
 set -euo pipefail
+
+rebuild=0
+if [ "${1:-}" = --rebuild ]; then rebuild=1; shift; fi
 
 root="$(git rev-parse --show-toplevel 2>/dev/null)" || { echo "dx: not inside a git repo" >&2; exit 1; }
 [ -e "$root/.devcontainer" ] || { echo "dx: no .devcontainer/ in $root — copy dotenv's as a template" >&2; exit 1; }
 command -v devcontainer >/dev/null || { echo "dx: devcontainer CLI missing (npm i -g @devcontainers/cli)" >&2; exit 1; }
 
-# Where the container should find the 1Password agent. OrbStack/Docker Desktop expose
-# the Mac's agent at a fixed magic path (the real socket is outside their VM and cannot
-# be bind-mounted); a dockerd running inside a Lima VM has no such path, but the agent
+# Where the container should find an SSH agent. OrbStack/Docker Desktop expose the
+# Mac's agent at a fixed magic path (the real socket is outside their VM and cannot be
+# bind-mounted); a dockerd running inside a Lima VM has no such path, but the agent
 # socket forwarded into that VM is an ordinary file it CAN mount. devcontainer.json
 # falls back to the magic path when this is unset.
-if [ ! -S /run/host-services/ssh-auth.sock ] && [ -S "${SSH_AUTH_SOCK:-}" ]; then
-  export DEVCONTAINER_SSH_SOCK="$SSH_AUTH_SOCK"
+#
+# The third case used to be fatal: an isolated VM has neither, and docker refuses to
+# start a container whose bind source does not exist — so the devcontainer did not come
+# up at all. `git-signing agent` runs a private agent holding this VM's own key at a
+# fixed path, which gives the container the same thing to talk to as everywhere else.
+if [ ! -S /run/host-services/ssh-auth.sock ]; then
+  if [ -S "${SSH_AUTH_SOCK:-}" ] && ssh-add -l >/dev/null 2>&1; then
+    export DEVCONTAINER_SSH_SOCK="$SSH_AUTH_SOCK"
+  elif [ -x "$HOME/.local/bin/git-signing" ] && _sock="$("$HOME/.local/bin/git-signing" agent 2>/dev/null)" && [ -S "$_sock" ]; then
+    export DEVCONTAINER_SSH_SOCK="$_sock"
+  elif [ -S "${SSH_AUTH_SOCK:-}" ]; then
+    export DEVCONTAINER_SSH_SOCK="$SSH_AUTH_SOCK"   # an agent with no keys: still mountable
+  fi
 fi
 
-if [ -z "$(docker ps -q -f "label=devcontainer.local_folder=$root" 2>/dev/null)" ]; then
+# How the container should reach GitHub — the same way this box does. setup.sh reads
+# it (as DOTENV_GIT_AUTH) when the container is created.
+if git config --global --get-all 'url.https://github.com/.insteadOf' 2>/dev/null | grep -qxF 'git@github.com:'; then
+  export DEVCONTAINER_GIT_AUTH=https
+else
+  export DEVCONTAINER_GIT_AUTH=ssh
+fi
+
+running="$(docker ps -q -f "label=devcontainer.local_folder=$root" 2>/dev/null | head -1)"
+
+# A forwarded agent's socket path is new for every ssh session, but the container keeps
+# the one it was created with — which stops existing the moment that session ends.
+# Signing and push then fail with "agent refused" for no visible reason, so say it.
+if [ -n "$running" ] && [ "$rebuild" = 0 ] && [ -n "${DEVCONTAINER_SSH_SOCK:-}" ]; then
+  _src="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/ssh-agent"}}{{.Source}}{{end}}{{end}}' "$running" 2>/dev/null || true)"
+  if [ -n "$_src" ] && [ "$_src" != "$DEVCONTAINER_SSH_SOCK" ] && [ ! -S "$_src" ]; then
+    echo "dx: this container was created under an earlier login — its SSH agent socket is gone," >&2
+    echo "    so signing and push will fail in it. Recreate it with: dx --rebuild" >&2
+  fi
+fi
+
+if [ "$rebuild" = 1 ]; then
+  echo "dx: recreating the devcontainer for $root …" >&2
+  devcontainer up --remove-existing-container --workspace-folder "$root" >&2
+elif [ -z "$running" ]; then
   echo "dx: starting devcontainer for $root …" >&2
   devcontainer up --workspace-folder "$root" >&2
 fi
+[ $# -gt 0 ] || exit 0
 
-exec devcontainer exec --workspace-folder "$root" -- "$@"
+# The box's gh token, for this one command: `gh` and HTTPS git in the container use it
+# without it being written anywhere inside. Only in a VM, where the token is that VM's
+# and the container sits inside the same boundary — on the Mac the token is YOUR
+# account's, and the container gets nothing but the agent socket unless you ask
+# (DX_GH_TOKEN=1). DX_GH_TOKEN=0 turns it off everywhere.
+set -- -- "$@"
+_want="${DX_GH_TOKEN:-}"
+if [ -z "$_want" ]; then
+  if [ "$(uname -s)" = Linux ]; then _want=1; else _want=0; fi
+fi
+if [ "$_want" = 1 ] && command -v gh >/dev/null 2>&1 && _tok="$(gh auth token 2>/dev/null)" && [ -n "$_tok" ]; then
+  set -- --remote-env "GH_TOKEN=$_tok" "$@"
+fi
+
+exec devcontainer exec --workspace-folder "$root" "$@"
