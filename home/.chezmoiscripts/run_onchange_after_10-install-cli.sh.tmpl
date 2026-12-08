@@ -1,38 +1,53 @@
 #!/usr/bin/env bash
-# dotenv: install dotenv-tools — the one binary behind vm, dx, secrets, git-signing,
-# dotenv-persist and dotenv-maint (chezmoi symlinks those names to it; source in cli/).
+# dotenv: build dotenv-tools — the one binary behind vm, dx, secrets, git-signing,
+# dotenv-persist and dotenv-maint (chezmoi symlinks those names to it) — from cli/.
 #
-# Numbered 10 so it runs before the package script (whose `op` feature calls
-# `secrets install`) and before 40-persist-logins (which calls `dotenv-persist`).
-#
-# Re-runs when the source changes: the line below is the git tree of cli/ at HEAD, so
-# a `chezmoi update` that pulls new CLI code re-renders this script and runs it again.
+# Numbered 10: the package script and 40-persist-logins call it. Re-runs when the
+# source changes — the next line is the git tree of cli/ at HEAD.
 # cli tree: {{ output "git" "-C" .chezmoi.workingTree "rev-parse" "HEAD:cli" | trim }}
 set -u
 
 BIN="$HOME/.local/bin/dotenv-tools"
 SRC="{{ .chezmoi.workingTree }}/cli"
-ASSET="dotenv-tools-{{ .chezmoi.os }}-{{ .chezmoi.arch }}"
-URL="https://github.com/eigenmannmartin/dotenv/releases/download/cli-latest/$ASSET"
+VER="$(git -C "$SRC" rev-parse --short HEAD 2>/dev/null || echo src)"
 mkdir -p "$(dirname "$BIN")"
 
-# Built from this checkout when a recent enough Go is around (go.mod states the
-# floor, and an older Go simply fails and falls through): the binary then matches
-# the source exactly, branches and local edits included. Otherwise the prebuilt one
-# from the rolling release that CI publishes from main — which is every fresh VM.
-if command -v go >/dev/null 2>&1 \
-   && (cd "$SRC" && go build -trimpath -ldflags "-s -w -X main.version=$(git -C "$SRC" rev-parse --short HEAD 2>/dev/null || echo src)" -o "$BIN.new" .) 2>/dev/null; then
-  mv -f "$BIN.new" "$BIN"
-  echo "==> dotenv-tools: built from $SRC"
-elif command -v curl >/dev/null 2>&1 && curl -fsSL --retry 3 -o "$BIN.new" "$URL"; then
+# The Mac has no Go and should not need one: cross-compile in a throwaway Lima VM with
+# no mounts, and delete it again. cli/build.sh fetches the toolchain inside it.
+build_in_vm() {
+  command -v limactl >/dev/null 2>&1 || brew install lima || return 1
+  local vm=dotenv-build tmp rc=1
+  tmp="$(mktemp -d)"
+  printf 'base: template://_images/ubuntu\nplain: true\n' > "$tmp/$vm.yaml"
+  COPYFILE_DISABLE=1 tar -C "$(dirname "$SRC")" -cf "$tmp/cli.tar" cli
+  limactl delete --force "$vm" >/dev/null 2>&1
+  echo "==> dotenv-tools: building in a throwaway VM ($vm)"
+  if limactl start --tty=false --name="$vm" --cpus=2 --memory=2 --disk=10 "$tmp/$vm.yaml" \
+     && limactl copy "$tmp/cli.tar" "$vm:/tmp/cli.tar" \
+     && limactl shell --workdir /tmp "$vm" tar -xf cli.tar \
+     && limactl shell --workdir /tmp "$vm" env "DOTENV_TOOLS_VERSION=$VER" \
+          sh cli/build.sh /tmp/dotenv-tools darwin "{{ .chezmoi.arch }}" \
+     && limactl copy "$vm:/tmp/dotenv-tools" "$BIN.new"; then
+    rc=0
+  fi
+  limactl delete --force "$vm" >/dev/null 2>&1
+  rm -r "$tmp"
+  return $rc
+}
+
+{{ if eq .chezmoi.os "darwin" -}}
+if command -v go >/dev/null 2>&1; then sh "$SRC/build.sh" "$BIN.new"; else build_in_vm; fi
+{{- else -}}
+sh "$SRC/build.sh" "$BIN.new"
+{{- end }}
+if [ $? -eq 0 ] && [ -s "$BIN.new" ]; then
   chmod +x "$BIN.new"
   mv -f "$BIN.new" "$BIN"
-  echo "==> dotenv-tools: installed $ASSET"
+  echo "==> dotenv-tools: built from $SRC ($VER)"
 else
   rm -f "$BIN.new"
-  echo "WARN: could not install dotenv-tools — vm, dx, secrets, git-signing, dotenv-persist and"
-  echo "      dotenv-maint will not work until it is. Either install Go and run"
-  echo "      'chezmoi apply' again, or fetch it by hand:"
-  echo "        curl -fsSL -o $BIN $URL && chmod +x $BIN"
+  echo "WARN: could not build dotenv-tools — vm, dx, secrets, git-signing, dotenv-persist and"
+  echo "      dotenv-maint will not work until it is. Run 'chezmoi apply' again, or by hand:"
+  echo "        sh $SRC/build.sh $BIN"
 fi
 exit 0

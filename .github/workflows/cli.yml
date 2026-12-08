@@ -1,8 +1,4 @@
-# dotenv-tools: test on every change to cli/, and publish prebuilt binaries from main.
-#
-# The binaries go to one rolling release, `cli-latest`, which is what
-# home/.chezmoiscripts/run_onchange_after_10-install-cli.sh.tmpl downloads on a box
-# without Go — i.e. every fresh VM.
+# dotenv-tools: test on every change to cli/. Boxes build it themselves (cli/build.sh).
 name: cli
 
 on:
@@ -35,32 +31,5 @@ jobs:
           for t in darwin/arm64 darwin/amd64 linux/arm64 linux/amd64; do
             GOOS=${t%/*} GOARCH=${t#*/} CGO_ENABLED=0 go build -o /dev/null .
           done
-
-  release:
-    if: github.event_name == 'push'
-    needs: test
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version: stable
-      - name: build
-        working-directory: cli
-        run: |
-          mkdir -p ../dist
-          for t in darwin/arm64 darwin/amd64 linux/arm64 linux/amd64; do
-            GOOS=${t%/*} GOARCH=${t#*/} CGO_ENABLED=0 go build -trimpath \
-              -ldflags "-s -w -X main.version=${GITHUB_SHA::7}" \
-              -o "../dist/dotenv-tools-${t%/*}-${t#*/}" .
-          done
-      - name: publish to the rolling release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release view cli-latest >/dev/null 2>&1 || gh release create cli-latest \
-            --title "dotenv-tools (rolling)" \
-            --notes "Prebuilt dotenv-tools from main, replaced on every change to cli/. The tag does not move; the assets do."
-          gh release upload cli-latest dist/* --clobber
+      - name: build.sh
+        run: sh cli/build.sh /tmp/dotenv-tools && /tmp/dotenv-tools vm --help >/dev/null

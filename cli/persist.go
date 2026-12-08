@@ -8,26 +8,17 @@ import (
 	"time"
 )
 
-const persistUsage = `dotenv-persist — keep logins alive across VM rebuilds.
+const persistUsage = `dotenv-persist — keep logins (and tmux state) across VM rebuilds, by symlinking them
+into the login store 'vm new' mounts from the Mac (path in ~/.config/dotenv/persist-dir).
 
-A Lima VM is disposable; the logins inside it are not. 'vm new' mounts one small host
-directory (path recorded in ~/.config/dotenv/persist-dir) and this replaces the
-credential files in $HOME with symlinks into it.
-
-  dotenv-persist              link everything (idempotent; safe to re-run)
-  dotenv-persist status       show what is kept, local, or not yet created
-  dotenv-persist add PATH     also keep $HOME/PATH from now on
+  dotenv-persist              link everything (idempotent; ~/.zshrc runs it per shell)
+  dotenv-persist status       what is kept, local, or not there yet
+  dotenv-persist add PATH     also keep $HOME/PATH
   dotenv-persist unshare PATH stop keeping it and put the real file back
-  dotenv-persist project DIR  keep a dir from the CURRENT REPO (e.g. .backlog)
+  dotenv-persist project DIR  keep a directory of the current repo (e.g. .backlog)
 
-WHICH directory is decided on the Mac, per VM, by 'vm new --logins':
-  shared  ~/.local/share/dotenv/vm-logins          one store, every shared-login VM
-  own     ~/.local/share/dotenv/vm-logins.d/<vm>   this VM alone — the default for a
-          box with the ai feature, so an agent only holds credentials minted for it
-
-Re-running re-captures anything that came unlinked: several tools write a credential
-by rename(), which replaces the symlink with a real file. The newer copy wins, and the
-loser is kept as .dotenv-bak rather than deleted. ~/.zshrc re-runs it on every shell.
+A tool that rewrites its credential by rename() replaces the symlink with a file; the
+next run captures it again. The newer copy wins, the other is kept as .dotenv-bak.
 `
 
 // Relative to $HOME; a trailing / links the whole directory. Credential FILES only:

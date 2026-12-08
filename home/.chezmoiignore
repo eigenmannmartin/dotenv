@@ -1,35 +1,12 @@
-{{/* Patterns are matched against TARGET paths (relative to $HOME).
+{{/* Matched against target paths. chezmoi only stops managing a newly ignored file; it
+     does not delete it. `features` always exists (see .chezmoidata.toml). */}}
 
-     Re-evaluated on every apply, so flipping a feature takes effect immediately —
-     but note chezmoi only FORGETS a newly-ignored file, it does not delete it.
-     Turning a feature off leaves its config behind; `chezmoi forget` to clean up.
-
-     Every key referenced here must exist on every machine: this file is parsed for
-     all chezmoi commands, and a missing key aborts the whole apply. `features` is
-     seeded in .chezmoidata.toml precisely so it is always defined. */}}
-
-{{/* kitty is a desktop GUI terminal: apply on macOS/Linux desktops, but skip where
-     there is no display to run it on. "Container" was too narrow a test — a Lima /
-     cloud VM is not a container, so it was getting a kitty config it can never use.
-     The real question is "is there a GUI here", so also skip on Linux with no
-     DISPLAY/WAYLAND_DISPLAY. (macOS always has a GUI, hence the os check.) */}}
-{{ if or (stat "/.dockerenv") (stat "/run/.containerenv") (env "REMOTE_CONTAINERS") (env "CODESPACES")
-         (and (eq .chezmoi.os "linux") (not (env "DISPLAY")) (not (env "WAYLAND_DISPLAY"))) }}
-.config/kitty
-{{ end }}
-
-{{/* Feature-gated payloads. The nvim config is the big one: LazyVim bootstraps
-     dozens of plugins on first launch, which is pure cost on a VM you never edit in. */}}
-{{/* These belong to the editor/toolchain half, so they follow "devlite" — and "dev"
-     (devlite + the container layer) implies it, exactly as the package script does. */}}
+{{/* Feature-gated configs; "dev" implies "devlite". */}}
 {{ if not (or (has "devlite" .features) (has "dev" .features)) }}
 .config/nvim
 .config/gh-dash
 .config/direnv
 .config/lazygit
-{{/* dx shells into a repo's devcontainer via the devcontainer CLI, which only the
-     devlite/dev features install — shipping it to a core box gives a command that can
-     only ever print "devcontainer CLI missing". */}}
 .local/bin/dx
 {{ end }}
 
@@ -65,6 +42,7 @@
 .local/bin/dotenv-persist
 .local/bin/dotenv-maint
 {{ else }}
+.config/kitty
 .lima
 .local/bin/vm
 {{ end }}

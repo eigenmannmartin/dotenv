@@ -47,17 +47,17 @@ your gh token or your keys. Everything else shares one store and gets the agent.
 var knownFeatures = []string{"core", "devlite", "dev", "k8s", "vpn", "ai", "docker", "op"}
 
 var profiles = map[string][]string{
-	"min": {"core"}, "core": {"core"},
-	"devlite": {"core", "devlite"}, "lite": {"core", "devlite"},
-	"dev": {"core", "devlite", "dev"},
-	"k8s": {"core", "devlite", "k8s"},
-	"vpn": {"core", "devlite", "vpn"},
+	"min":     {"core"},
+	"devlite": {"core", "devlite"},
+	"dev":     {"core", "devlite", "dev"},
+	"k8s":     {"core", "devlite", "k8s"},
+	"vpn":     {"core", "devlite", "vpn"},
 	// ai brings devlite with it: both CLIs install through npm, which devlite provides.
 	"ai":     {"core", "devlite", "ai"},
 	"docker": {"core", "devlite", "dev", "docker"},
 	// The 1Password CLI needs nothing from devlite, so `op` alone stays a small box.
-	"op": {"core", "op"}, "secrets": {"core", "op"},
-	"full": knownFeatures, "all": knownFeatures,
+	"op":   {"core", "op"},
+	"full": knownFeatures,
 }
 
 type vmSize struct{ cpus, mem, disk int }
@@ -73,16 +73,6 @@ var sizes = map[string]vmSize{
 }
 
 type featureSet map[string]bool
-
-func (f featureSet) add(name string) error {
-	for _, k := range knownFeatures {
-		if k == name {
-			f[name] = true
-			return nil
-		}
-	}
-	return fmt.Errorf("unknown feature '%s' (%s)", name, strings.Join(knownFeatures, "|"))
-}
 
 func (f featureSet) addProfile(name string) error {
 	feats, ok := profiles[name]
@@ -137,8 +127,7 @@ type newOpts struct {
 	features                      featureSet
 	mounts                        []string // raw --mount specs, in order
 	noMounts                      bool
-	logins                        string // shared | own | none | dir
-	persist                       string // explicit --persist directory
+	logins                        string // shared | own | none
 	agent                         string // "", "on", "off"
 	autostart                     bool
 	opToken                       string
@@ -170,14 +159,6 @@ func parseNew(args []string) (*newOpts, error) {
 					}
 				}
 			}
-		case "--features", "-f":
-			if v, err = val(); err == nil {
-				for _, f := range splitList(v) {
-					if err = o.features.add(f); err != nil {
-						break
-					}
-				}
-			}
 		case "--mount", "-m": // paths can contain commas, so this does NOT split
 			if v, err = val(); err == nil {
 				o.mounts = append(o.mounts, v)
@@ -191,12 +172,6 @@ func parseNew(args []string) (*newOpts, error) {
 				}
 				o.logins = v
 			}
-		case "--persist":
-			if v, err = val(); err == nil {
-				o.persist, o.logins = v, "dir"
-			}
-		case "--no-persist":
-			o.logins = "none"
 		case "--forward-agent":
 			o.agent = "on"
 		case "--no-forward-agent":
@@ -514,9 +489,6 @@ func vmNew(name string, args []string) {
 		store = sharedStore()
 	case "own":
 		store = ownStore(name)
-	case "dir":
-		cwd, _ := os.Getwd()
-		store = strings.TrimSuffix(normMount(o.persist, cwd, home()), ":w")
 	}
 	fmt.Printf("==> vm: creating '%s' (features: %s)\n", name, features)
 	if store != "" {
@@ -596,8 +568,6 @@ func vmNew(name string, args []string) {
 		fmt.Printf("    logins: shared with every other shared-login VM (%s)\n", store)
 	case "own":
 		fmt.Printf("    logins: this VM only (%s)\n", store)
-	case "dir":
-		fmt.Printf("    logins: %s\n", store)
 	default:
 		fmt.Println("    logins: not kept — they die with the VM")
 	}

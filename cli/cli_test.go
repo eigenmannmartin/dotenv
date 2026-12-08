@@ -34,7 +34,7 @@ func TestProfilesCombineInCanonicalOrder(t *testing.T) {
 
 func TestUnknownNamesAreRejected(t *testing.T) {
 	for _, args := range [][]string{
-		{"--profile", "nope"}, {"--features", "nope"}, {"--bogus"}, {"--cpus"},
+		{"--profile", "nope"}, {"--features", "core"}, {"--bogus"}, {"--cpus"},
 		{"--logins", "mine"}, {"--op-token", "ops_literal_token"},
 	} {
 		if _, err := parseNew(args); err == nil {

@@ -9,34 +9,23 @@ import (
 	"strings"
 )
 
-const signingUsage = `git-signing — SSH commit signing AND git auth, wired for wherever this is running.
+const signingUsage = `git-signing — SSH commit signing and git auth for this box.
 
-  git-signing setup                 pick the right mode for this box (below) and wire it
+  git-signing setup [--force]       pick the mode below and wire it
   git-signing setup --agent [PAT]   sign through the SSH agent, with the key matching PAT
-  git-signing setup --local         sign with a key that lives on this box
+  git-signing setup --local         sign with a key of this box's own
   git-signing auth [--ssh|--https]  how git reaches GitHub (setup runs this too)
-  git-signing status                what git signs with and authenticates as
+  git-signing status
   git-signing agent                 (for dx) a local agent holding this box's key
 
-  Mac            the key is in 1Password; git signs through its op-ssh-sign helper and
-                 pushes over SSH with the same agent.
-  VM, forwarded  the Mac's agent is forwarded in, so git's stock ssh-keygen signer
-    agent        signs through it and SSH remotes just work. Still your key, still
-                 1Password's approval prompt on the Mac, no key material in the guest.
-  VM, no agent   an isolated box ('vm new --profile ai'). It gets a key of its OWN,
-                 ~/.ssh/id_ed25519_vm, kept in the VM's login store so a rebuild keeps
-                 it; the public half is printed to register on GitHub once. Auth is
-                 HTTPS with the box's own gh token, and SSH-style GitHub remotes are
-                 rewritten to HTTPS so an existing clone needs no editing.
+  forwarded agent   sign and push over SSH with your 1Password key; the approval prompt
+                    is on the Mac and no key enters the VM.
+  no agent          an isolated VM (ai): its own key, ~/.ssh/id_ed25519_vm, kept in the
+                    VM's login store — register the .pub on GitHub once. Push is HTTPS
+                    with the box's gh token; git@github.com: remotes are rewritten.
 
-A devcontainer follows the box it runs on: dx hands it an agent socket either way —
-the forwarded one, or ('git-signing agent') a local agent holding the box's own key —
-plus the box's auth mode and gh token. The key itself never enters the container.
-
-'setup' with no flag takes the agent when one answers with a key, a local key
-otherwise, and leaves a box that already has a signing key alone (--force to redo).
-PAT defaults to $DOTENV_SIGNING_KEY, then "github" — matched case-insensitively
-against the agent's key lines, i.e. the 1Password item title.
+PAT defaults to $DOTENV_SIGNING_KEY, then "github", matched against the agent's key
+names (the 1Password item title). A devcontainer gets an agent socket from dx, never a key.
 `
 
 const (

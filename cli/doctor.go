@@ -2,8 +2,10 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -13,6 +15,8 @@ import (
 )
 
 // ---- check reporting, shared by `vm doctor` and `dotenv-maint doctor` ----------------
+
+const exitFixable = 3 // problems left, and --fix would repair some
 
 type checker struct {
 	fix                bool
@@ -39,14 +43,14 @@ func (c *checker) problem(what, msg string, repair func() bool) {
 	}
 }
 
-func (c *checker) summary(cmd string) {
+func (c *checker) summary() {
 	switch {
 	case c.bad == 0 && c.done == 0:
 		fmt.Println("all good")
 	case c.bad == 0:
 		fmt.Printf("%d repaired, all good now\n", c.done)
 	case c.fixable > 0:
-		fmt.Printf("%d problem(s), %d fixable: %s --fix\n", c.bad, c.fixable, cmd)
+		fmt.Printf("%d problem(s), %d fixable\n", c.bad, c.fixable)
 	default:
 		fmt.Printf("%d problem(s) need a hand (%d repaired)\n", c.bad, c.done)
 	}
@@ -153,9 +157,6 @@ func vmOverview() {
 		feat, logins, agent := "?", "?", "?"
 		if o := recordOpts(v.Name); o != nil {
 			feat, logins, agent = o.features.canonical(), o.logins, o.agent
-			if o.persist != "" {
-				logins = tilde(o.persist)
-			}
 		}
 		proxy := "-"
 		if _, ok := proxyAlive(v.Name); ok {
@@ -206,6 +207,8 @@ func vmDoctor(args []string) {
 			names = append(names, a)
 		}
 	}
+	var sick []string
+	fixable := false
 	vms := limaVMs()
 	byName := map[string]limaVM{}
 	for _, v := range vms {
@@ -278,16 +281,24 @@ func vmDoctor(args []string) {
 		if c.fix {
 			flag = " --fix"
 		}
-		if guestRun(v.Name, `m="$HOME/.local/bin/dotenv-maint"; [ -x "$m" ] || { echo "  WARN  tools     no dotenv-maint in this VM"; exit 1; }; exec "$m" doctor --quiet`+flag) != nil {
-			c.bad++
-			if !c.fix {
-				c.fixable++ // near enough: the guest printed which
-			}
+		if err := guestRun(v.Name, `m="$HOME/.local/bin/dotenv-maint"; [ -x "$m" ] || { echo "  WARN  tools     no dotenv-maint in this VM"; exit 1; }; exec "$m" doctor --quiet`+flag); err != nil {
+			sick = append(sick, v.Name)
+			var ee *exec.ExitError
+			fixable = fixable || (errors.As(err, &ee) && ee.ExitCode() == exitFixable)
 		}
 	}
 	fmt.Println()
-	c.summary("vm doctor")
-	if c.bad > 0 {
+	if len(sick) > 0 {
+		fmt.Printf("problems left in: %s\n", strings.Join(sick, " "))
+	}
+	if c.bad > 0 || c.done > 0 || len(sick) == 0 {
+		fmt.Print("host: ")
+		c.summary()
+	}
+	if !c.fix && (c.fixable > 0 || fixable) {
+		fmt.Println("'vm doctor --fix' repairs what is marked [fixable]")
+	}
+	if c.bad > 0 || len(sick) > 0 {
 		os.Exit(1)
 	}
 }
@@ -421,7 +432,13 @@ func maintDoctor(fix, quietSummary bool) {
 	}
 
 	if !quietSummary {
-		c.summary("dotenv-maint doctor")
+		c.summary()
+		if c.fixable > 0 {
+			fmt.Println("'dotenv-maint doctor --fix' repairs what is marked [fixable]")
+		}
+	}
+	if c.fixable > 0 {
+		os.Exit(exitFixable)
 	}
 	if c.bad > 0 {
 		os.Exit(1)

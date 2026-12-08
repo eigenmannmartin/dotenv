@@ -10,26 +10,20 @@ import (
 	"strings"
 )
 
-const secretsUsage = `secrets — pull values out of 1Password into env vars and login prompts.
-
-The map lives in ~/.config/dotenv/secrets.env: plain NAME=op://vault/item/field lines,
-no secret values, safe to read. Refs are resolved at the moment you need them, so
-nothing is written to disk or left in your shell.
+const secretsUsage = `secrets — 1Password values as env vars and logins, resolved when needed and never
+written to disk. The map is ~/.config/dotenv/secrets.env: NAME=op://vault/item/field.
 
   secrets run -- terraform apply     run a command with every ref exported
   secrets shell                      a subshell with them exported
-  secrets get GH_TOKEN               print one value (careful: that is stdout)
+  secrets get GH_TOKEN               print one value
   secrets export                     eval-able 'export …' lines
   secrets login atuin|gh|all         drive a tool's login with them
   secrets token                      paste this box's service-account token (hidden)
   secrets ls | secrets check | secrets install
 
-Auth in a headless VM: op cannot use Touch ID or the desktop app there, so use a
-1Password service account. Its token goes in ~/.config/dotenv/op-service-account-token
-(0600) — 'secrets token' puts it there without it touching argv or shell history, and
-'vm new --op-token op://…' on the Mac does the same from 1Password itself. The file is
-kept in the VM's login store: one paste for all shared-login VMs, one PER VM for an
-isolated (ai) box — give each of those its own service account.
+A headless VM authenticates with a service-account token in
+~/.config/dotenv/op-service-account-token, kept in the VM's login store. 'vm new
+--op-token op://…' on the Mac fills it from 1Password. Give an isolated (ai) VM its own.
 `
 
 func refsFile() string    { return filepath.Join(configDir(), "secrets.env") }
