@@ -269,3 +269,25 @@ func TestChecker(t *testing.T) {
 		t.Fatalf("%+v", c)
 	}
 }
+
+func TestLinkTmuxState(t *testing.T) {
+	h, store := t.TempDir(), t.TempDir()
+	old := filepath.Join(h, ".local/share/tmux/resurrect")
+	os.MkdirAll(old, 0o755)
+	os.WriteFile(filepath.Join(old, "tmux_resurrect_1.txt"), []byte("state"), 0o644)
+	os.Symlink("tmux_resurrect_1.txt", filepath.Join(old, "last"))
+	linkTmuxState(h, store, "lima-work")
+	linkTmuxState(h, store, "lima-work") // idempotent
+	if b, _ := os.ReadFile(filepath.Join(old, "last")); string(b) != "state" {
+		t.Fatalf("save not reachable through the link: %q", b)
+	}
+	if !exists(filepath.Join(store, "tmux/lima-work/tmux_resurrect_1.txt")) {
+		t.Fatal("save not in the store")
+	}
+	// a rebuilt VM: empty home, same store
+	h2 := t.TempDir()
+	linkTmuxState(h2, store, "lima-work")
+	if b, _ := os.ReadFile(filepath.Join(h2, ".local/share/tmux/resurrect/last")); string(b) != "state" {
+		t.Fatal("rebuilt VM does not see the save")
+	}
+}

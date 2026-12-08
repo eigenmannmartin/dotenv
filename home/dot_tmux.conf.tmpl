@@ -87,9 +87,13 @@ set -g @catppuccin_status_right_separator ''
 set -g @catppuccin_status_connect_separator 'no'
 set -g @catppuccin_host_text ' #{host_short}'
 
-# auto-save every 15min; NO auto-restore on server start (fresh session each time). prefix+C-s saves, prefix+C-r restores manually.
+# State is saved every 15 min (prefix+C-s now, prefix+C-r restores by hand). In a VM it
+# is restored when tmux first starts after a boot, and dotenv-persist keeps the saves
+# on the Mac so they survive a rebuild. Programs are relaunched, not resumed.
+set -g @resurrect-dir '~/.local/share/tmux/resurrect'
 set -g @resurrect-capture-pane-contents 'on'
-set -g @continuum-restore 'off'
+set -g @resurrect-processes 'k9s lazygit btop "~claude->claude --continue"'
+set -g @continuum-restore '{{ if eq .chezmoi.os "linux" }}on{{ else }}off{{ end }}'
 set -g @continuum-save-interval '15'
 
 set -g @plugin 'tmux-plugins/tpm'

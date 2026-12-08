@@ -42,9 +42,17 @@
 .local/bin/cisco-vpn
 {{ end }}
 
-{{/* The Mac only hosts the VMs: it gets `vm` and the Lima template, and none of the
-     tools meant for working inside a box. A guest gets the reverse. */}}
+{{/* The Mac only hosts the VMs: it gets kitty, tmux, `vm` and the Lima template, and none of
+     the tools meant for working inside a box. A guest gets the reverse. */}}
 {{ if eq .chezmoi.os "darwin" }}
+.config/oh-my-posh
+.config/atuin
+.config/dotenv
+.config/git
+.local/bin/hpc-alerts
+.local/bin/osc52-copy
+.local/bin/pbcopy
+.local/bin/cisco-vpn
 .config/nvim
 .config/gh-dash
 .config/direnv

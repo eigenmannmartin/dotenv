@@ -7,6 +7,8 @@
 # reacts to is the mount appearing, not this file changing.
 set -eu
 
+[ "$(uname -s)" = Darwin ] && exit 0   # the Mac hosts VMs; nothing to link there
+
 [ -x "$HOME/.local/bin/dotenv-persist" ] || exit 0
 "$HOME/.local/bin/dotenv-persist" link || echo "WARN: dotenv-persist failed — logins are VM-local" >&2
 

@@ -1,3 +1,13 @@
+{{ if eq .chezmoi.os "darwin" -}}
+# The Mac only hosts the VMs (kitty, tmux, `vm`); the real shell setup is in the VMs.
+_op_sock="$HOME/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"
+[ -S "$_op_sock" ] && export SSH_AUTH_SOCK="$_op_sock"
+unset _op_sock
+autoload -Uz compinit && compinit -i
+if [[ -z "$TMUX" && -o interactive && -t 1 && "${TMUX_AUTOSTART:-0}" == "1" ]] && command -v tmux >/dev/null; then
+  tmux new-session -A -s main
+fi
+{{ else -}}
 # TERM safety net — must run before anything that inspects terminal capabilities.
 # (A $TERM with no terminfo entry on this machine makes tmux refuse to start.)
 [ -r "$HOME/.config/dotenv/term-guard.sh" ] && . "$HOME/.config/dotenv/term-guard.sh"
@@ -74,11 +84,6 @@ if command -v runai >/dev/null 2>&1; then
   source <(runai completion zsh 2>/dev/null | grep -v 'Failed to check for CLI updates')
 fi
 
-# Use 1Password agent only when its socket exists, so devcontainer/Codespaces forwarded SSH_AUTH_SOCK is left alone.
-_op_sock="$HOME/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"
-[ -S "$_op_sock" ] && export SSH_AUTH_SOCK="$_op_sock"
-unset _op_sock
-
 [ -f "$HOME/.local/bin/env" ] && . "$HOME/.local/bin/env"
 # atuin's official installer puts the binary in ~/.atuin/bin and appends this to the
 # shell rc itself — which chezmoi then reverts, since it owns ~/.zshrc. Own it here so
@@ -124,9 +129,6 @@ elif command -v batcat >/dev/null; then
   alias bat='batcat'
   alias cat='batcat --style=plain --paging=never'
 fi
-
-# ctop's termbox panics on TERM like xterm-kitty/tmux-256color; force a recognized TERM.
-command -v ctop >/dev/null && alias ctop='TERM=xterm-256color ctop'
 
 # Esc-Esc toggles leading `sudo` (on empty line, prefixes previous command).
 _sudo_toggle() {
@@ -205,16 +207,9 @@ if command -v direnv >/dev/null; then
   eval "$(direnv hook zsh)"
 fi
 
-command -v mise >/dev/null && eval "$(mise activate zsh)"
-
 if command -v kubectl >/dev/null; then
   source <(kubectl completion zsh) 2>/dev/null
-  if command -v kubecolor >/dev/null; then
-    alias kubectl=kubecolor; alias k=kubecolor
-    compdef kubecolor=kubectl 2>/dev/null
-  else
-    alias k=kubectl
-  fi
+  alias k=kubectl
   compdef k=kubectl 2>/dev/null
 fi
 
@@ -258,3 +253,4 @@ if [[ -z "$TMUX" && -o interactive && -t 1 \
    && command -v tmux >/dev/null; then
   tmux new-session -A -s main
 fi
+{{ end -}}

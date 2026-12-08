@@ -17,6 +17,7 @@ const vmUsage = `vm — purpose-built Lima VMs from this dotfiles repo. Runs on 
   vm new <name> [--profile P[,P…]] [--mount DIR[:ro]]… [--cpus N] [--memory GiB] [--disk GiB]
                 [--logins shared|own|none] [--forward-agent|--no-forward-agent]
                 [--autostart] [--op-token op://…]
+  vm attach <name>                      start it if needed, attach to its tmux (state restored)
   vm ls | shell <name> [cmd…] | ssh <name> [-t] [cmd…] | start|stop|rm <name>
   vm resize <name> [--cpus N] [--memory GiB] [--disk GiB]      disk can only grow
   vm rebuild <name> [new options…]      delete + recreate as it was made
@@ -445,6 +446,9 @@ func vmMain(args []string) {
 	case "ssh":
 		name := needName("vm ssh <name> [-t] [command…]")
 		vmSSH(name, args[1:])
+	case "attach", "a":
+		name := needName("vm attach <name>")
+		vmAttach(name)
 	case "proxy":
 		vmProxy(args)
 	default:
@@ -736,6 +740,21 @@ func vmSSH(name string, args []string) {
 
 // vmUpdate fans `dotenv-maint update` out over the running VMs. A VM that predates
 // that command gets a plain `chezmoi update`, which delivers it for next time.
+// vmAttach is the way back into a VM's terminal: start it if needed, then attach to its
+// tmux session — which restores the saved layout when tmux first starts after a boot.
+func vmAttach(name string) {
+	switch vmStatuses()[name] {
+	case "":
+		die("no such VM '%s' (vm ls)", name)
+	case "Running":
+	default:
+		if run("limactl", "start", name) != nil {
+			die("could not start '%s'", name)
+		}
+	}
+	execReplace(nil, "ssh", "-F", vmSSHConfig(name), "-t", "lima-"+name, "tmux new-session -A -s main")
+}
+
 func vmUpdate(args []string) {
 	if len(args) == 0 {
 		die("usage: vm update [name…|--all] [--system] [--clean]")

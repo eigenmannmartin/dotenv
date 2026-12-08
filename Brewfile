@@ -1,18 +1,8 @@
-# The Mac only hosts the VMs: a terminal, the shell, and Lima. Everything else is
-# installed inside a VM, by feature (vm new --profile …).
+# The Mac only hosts the VMs: a terminal, tmux and Lima. Everything else is installed
+# inside a VM, by feature (vm new --profile …).
 brew "chezmoi"
 brew "lima"
 cask "kitty"
 cask "font-fira-code-nerd-font"
 brew "tmux"
-brew "atuin"
-brew "oh-my-posh"
-brew "fzf"
-brew "fd"
-brew "ripgrep"
-brew "bat"
-brew "eza"
-brew "zoxide"
-brew "git-delta"
-brew "zsh-autosuggestions"
-brew "zsh-fast-syntax-highlighting"
+brew "fzf"    # the tmux popups: project switcher (M-f), ssh launcher (M-s)

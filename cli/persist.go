@@ -149,6 +149,29 @@ func retireOne(homeDir, store, entry string) {
 }
 
 // removeFromList drops rel (with or without a trailing /) from a materialised list.
+// linkTmuxState keeps tmux-resurrect's saves in the store, so the terminal layout of a
+// VM survives its rebuild. Per hostname: VMs sharing a store must not restore each
+// other's sessions.
+func linkTmuxState(homeDir, store, host string) {
+	link := filepath.Join(homeDir, ".local/share/tmux/resurrect")
+	target := filepath.Join(store, "tmux", host)
+	if host == "" || linksTo(link, target) {
+		return
+	}
+	if os.MkdirAll(target, 0o700) != nil || os.MkdirAll(filepath.Dir(link), 0o755) != nil {
+		return
+	}
+	entries, _ := os.ReadDir(link)
+	for _, e := range entries { // saves made before the link existed
+		if dst := filepath.Join(target, e.Name()); !exists(dst) && !isSymlink(dst) {
+			_ = move(filepath.Join(link, e.Name()), dst)
+		}
+	}
+	if os.RemoveAll(link) == nil {
+		_ = os.Symlink(target, link)
+	}
+}
+
 func removeFromList(rel string) {
 	b, err := os.ReadFile(persistListFile())
 	if err != nil {
@@ -219,6 +242,8 @@ func persistMain(args []string) {
 		for _, p := range persistPaths() {
 			linkOne(h, store, p)
 		}
+		host, _ := os.Hostname()
+		linkTmuxState(h, store, host)
 
 	case "status":
 		if strings.Contains(store, "/vm-logins.d/") {

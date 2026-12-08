@@ -140,6 +140,7 @@ if have brew; then
 else
   echo "WARN: Homebrew not found — install from https://brew.sh and re-run 'chezmoi apply'."
 fi
+exit 0   # everything below sets up a box you work in
 
 {{ else if eq .chezmoi.os "linux" -}}
 SUDO=""; [ "$(id -u)" -ne 0 ] && SUDO="sudo"
