@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"runtime"
 	"strings"
 )
 
@@ -12,8 +11,7 @@ const dxUsage = `dx — run a command inside the current repo's devcontainer. Th
 outside; git/build/test run in the container, and commits made there are signed and
 pushed with whatever THIS box signs and pushes with:
 
-  Mac (OrbStack)        the 1Password agent, via the engine's magic socket
-  VM, forwarded agent   the same agent, one hop further — the socket Lima forwarded
+  VM, forwarded agent   the 1Password agent on the Mac — the socket Lima forwarded
   VM, isolated (ai)     the VM's own key, through a local agent, + its own gh token
 
 In every case the container gets a socket, never a key.
@@ -27,18 +25,10 @@ In every case the container gets a socket, never a key.
 Brings the container up on first use. Repos need a .devcontainer/ (copy dotenv's).
 `
 
-const magicAgentSock = "/run/host-services/ssh-auth.sock"
-
-// dxAgentSock decides where the container should find an SSH agent. OrbStack / Docker
-// Desktop expose the Mac's agent at a fixed magic path ("" = devcontainer.json's
-// default); a dockerd inside a Lima VM has no such path, but the agent socket forwarded
-// into that VM is an ordinary file it CAN mount. An isolated VM has neither, and docker
-// refuses to start a container whose bind source does not exist — so there we run a
-// private agent holding the VM's own key at a fixed path.
+// dxAgentSock picks the agent socket to mount: the forwarded one, or a local agent
+// holding the VM's own key. Docker will not start a container whose bind source is
+// missing, so there should always be one.
 func dxAgentSock() string {
-	if isSocket(magicAgentSock) {
-		return ""
-	}
 	fwd := os.Getenv("SSH_AUTH_SOCK")
 	if isSocket(fwd) && len(agentKeys()) > 0 {
 		return fwd
@@ -116,11 +106,10 @@ func dxMain(args []string) {
 		return
 	}
 
-	// In a VM, the VM's gh token for this one command: `gh` and HTTPS git in the
-	// container use it without it being written anywhere inside. Not on the Mac — there
-	// the token is YOUR account's, and the container gets nothing but the agent socket.
 	ea := []string{"exec", "--workspace-folder", root}
-	if runtime.GOOS == "linux" && have("gh") {
+	// This box's gh token, for this one command: gh and HTTPS git in the container use
+	// it without it being written anywhere inside.
+	if have("gh") {
 		if tok, err := out("gh", "auth", "token"); err == nil && tok != "" {
 			ea = append(ea, "--remote-env", "GH_TOKEN="+tok)
 		}

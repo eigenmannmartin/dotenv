@@ -5,24 +5,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
-	"strings"
 	"syscall"
 )
 
-const maintUsage = `dotenv-maint — keep a box current. Runs in the box itself; 'vm update' / 'vm doctor'
-on the Mac fan this out over every running VM.
+const maintUsage = `dotenv-maint — keep a box current. Runs in the box; 'vm update' and 'vm doctor' on
+the Mac run it in every VM.
 
-  dotenv-maint update               pull the dotfiles and apply them (installs whatever
-                                    a feature gained since this box was built)
-  dotenv-maint update --system      …and upgrade the system packages (apt)
-  dotenv-maint update --clean       …and free disk afterwards
-  dotenv-maint clean                just the disk: apt caches, old journals, dangling
-                                    docker layers, then hand freed blocks back to the Mac
-  dotenv-maint status               dotfiles, disk, updates, logins, signing
-
-Security updates need none of this: Ubuntu's cloud images run unattended-upgrades on
-their own. 'status' says when a kernel update is waiting on a restart.
+  dotenv-maint update [--system] [--clean]   pull + apply the dotfiles; apt upgrade; free disk
+  dotenv-maint clean                         apt caches, old journals, dangling docker layers, fstrim
+  dotenv-maint doctor [--fix]                dotfiles, disk, restart, logins, identity, signing, auth
 `
 
 // sudo prefixes a command with sudo when we are not root and sudo exists.
@@ -125,63 +116,6 @@ func maintClean() {
 	fmt.Printf("==> clean: freed %d MiB, %d GiB free on /\n", (after-before)/1024, after/1048576)
 }
 
-func maintStatus() {
-	row := func(k, v string) { fmt.Printf("  %-13s %s\n", k, v) }
-	host, _ := os.Hostname()
-	row("host:", host)
-	if repo := repoDir(); repo != "" {
-		v, _ := out("git", "-C", repo, "log", "-1", "--format=%h %cs %s")
-		if len(v) > 70 {
-			v = v[:70]
-		}
-		behind := "could not check for updates"
-		if quiet("git", "-C", repo, "fetch", "--quiet") {
-			if n, err := out("git", "-C", repo, "rev-list", "--count", "HEAD..@{upstream}"); err == nil {
-				behind = "current"
-				if n != "0" {
-					behind = n + " behind — dotenv-maint update"
-				}
-			}
-		}
-		row("dotfiles:", v+" ("+behind+")")
-	} else {
-		row("dotfiles:", "no chezmoi source found")
-	}
-	var st syscall.Statfs_t
-	if syscall.Statfs("/", &st) == nil && st.Blocks > 0 {
-		gib := func(blocks uint64) float64 { return float64(blocks) * float64(st.Bsize) / (1 << 30) }
-		row("disk /:", fmt.Sprintf("%.1f GiB free of %.1f GiB", gib(st.Bavail), gib(st.Blocks)))
-	}
-	if have("apt") {
-		s, _ := out("apt", "list", "--upgradable")
-		if n := strings.Count(s, "/"); n == 0 {
-			row("packages:", "up to date (as of the last apt update)")
-		} else {
-			row("packages:", strconv.Itoa(n)+" upgradable — dotenv-maint update --system")
-		}
-		if exists("/var/run/reboot-required") {
-			row("restart:", "NEEDED (kernel/libc update) — vm stop + vm start from the Mac")
-		}
-	}
-	if store := readFirstLine(filepath.Join(configDir(), "persist-dir")); store == "" {
-		row("logins:", "local to this box")
-	} else if strings.Contains(store, "/vm-logins.d/") {
-		row("logins:", "this VM only ("+store+")")
-	} else {
-		row("logins:", "shared with other VMs ("+store+")")
-	}
-	if n := len(agentKeys()); n > 0 {
-		row("ssh agent:", fmt.Sprintf("forwarded, %d key(s)", n))
-	} else {
-		row("ssh agent:", "none")
-	}
-	if key := gitGet("user.signingkey"); key != "" && gitGet("commit.gpgsign") == "true" {
-		row("signing:", "on ("+key+")")
-	} else {
-		row("signing:", "off — git-signing setup")
-	}
-}
-
 func maintMain(args []string) {
 	if isHelp(args) {
 		fmt.Print(maintUsage)
@@ -215,9 +149,13 @@ func maintMain(args []string) {
 		}
 	case "clean":
 		maintClean()
-	case "status":
-		maintStatus()
+	case "doctor", "status":
+		fix, q := false, false
+		for _, a := range args[1:] {
+			fix, q = fix || a == "--fix", q || a == "--quiet"
+		}
+		maintDoctor(fix, q)
 	default:
-		die("unknown command '%s' (update|clean|status)", args[0])
+		die("unknown command '%s' (update|clean|doctor)", args[0])
 	}
 }

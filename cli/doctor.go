@@ -1,0 +1,429 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"syscall"
+	"text/tabwriter"
+)
+
+// ---- check reporting, shared by `vm doctor` and `dotenv-maint doctor` ----------------
+
+type checker struct {
+	fix                bool
+	bad, fixable, done int
+}
+
+func (c *checker) line(tag, what, msg string) { fmt.Printf("  %-5s %-9s %s\n", tag, what, msg) }
+func (c *checker) ok(what, msg string)        { c.line("ok", what, msg) }
+func (c *checker) warn(what, msg string)      { c.bad++; c.line("WARN", what, msg) }
+
+// problem reports something a repair exists for, and runs the repair under --fix.
+func (c *checker) problem(what, msg string, repair func() bool) {
+	switch {
+	case !c.fix:
+		c.bad++
+		c.fixable++
+		c.line("WARN", what, msg+"  [fixable]")
+	case repair():
+		c.done++
+		c.line("FIXED", what, msg)
+	default:
+		c.bad++
+		c.line("FAIL", what, msg+" — repair failed")
+	}
+}
+
+func (c *checker) summary(cmd string) {
+	switch {
+	case c.bad == 0 && c.done == 0:
+		fmt.Println("all good")
+	case c.bad == 0:
+		fmt.Printf("%d repaired, all good now\n", c.done)
+	case c.fixable > 0:
+		fmt.Printf("%d problem(s), %d fixable: %s --fix\n", c.bad, c.fixable, cmd)
+	default:
+		fmt.Printf("%d problem(s) need a hand (%d repaired)\n", c.bad, c.done)
+	}
+}
+
+// ---- what Lima knows ---------------------------------------------------------------
+
+type limaVM struct {
+	Name, Status, Dir string
+	CPUs              int
+	Memory, Disk      int64
+}
+
+func parseLimaList(s string) []limaVM {
+	var res []limaVM
+	for _, l := range strings.Split(s, "\n") {
+		var v limaVM
+		if json.Unmarshal([]byte(l), &v) == nil && v.Name != "" {
+			res = append(res, v)
+		}
+	}
+	sort.Slice(res, func(i, j int) bool { return res[i].Name < res[j].Name })
+	return res
+}
+
+func limaVMs() []limaVM {
+	s, _ := out("limactl", "list", "--json")
+	return parseLimaList(s)
+}
+
+// diskUsed is what the sparse disk image really occupies on the host.
+func diskUsed(dir string) int64 {
+	for _, f := range []string{"diffdisk", "disk"} {
+		if fi, err := os.Stat(filepath.Join(dir, f)); err == nil {
+			if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+				return int64(st.Blocks) * 512
+			}
+		}
+	}
+	return -1
+}
+
+func gib(b int64) string {
+	if b < 0 {
+		return "?"
+	}
+	return fmt.Sprintf("%.0f", float64(b)/(1<<30))
+}
+
+func gib1(b int64) string {
+	if b < 0 {
+		return "?"
+	}
+	return fmt.Sprintf("%.1f", float64(b)/(1<<30))
+}
+
+func recordOpts(name string) *newOpts {
+	b, err := os.ReadFile(recordFile(name))
+	if err != nil {
+		return nil
+	}
+	o, err := parseNew(lines(string(b)))
+	if err != nil {
+		return nil
+	}
+	return o
+}
+
+func launchAgent(label string) string {
+	return filepath.Join(home(), "Library/LaunchAgents", label+".plist")
+}
+
+func tilde(p string) string {
+	if h := home(); strings.HasPrefix(p, h+"/") {
+		return "~" + p[len(h):]
+	}
+	return p
+}
+
+// ---- vm overview -------------------------------------------------------------------
+
+func vmOverview() {
+	vms := limaVMs()
+	running, cpus := 0, 0
+	var mem int64
+	for _, v := range vms {
+		if v.Status == "Running" {
+			running++
+			cpus += v.CPUs
+			mem += v.Memory
+		}
+	}
+	hostMem := "?"
+	if g := hostMemGiB(); g > 0 {
+		hostMem = fmt.Sprintf("%d GiB (%d%% in use by VMs)", g, int(mem>>30)*100/g)
+	}
+	ver, _ := out("limactl", "--version")
+	fmt.Printf("HOST   %d cpus, RAM %s, %s\n", runtime.NumCPU(), hostMem, strings.TrimPrefix(ver, "limactl version "))
+	fmt.Printf("VMS    %d of %d running, holding %d cpus / %s GiB\n\n", running, len(vms), cpus, gib(mem))
+
+	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w, "NAME\tSTATE\tCPU\tMEM\tDISK used/max\tFEATURES\tLOGINS\tSSH AGENT\tPROXY\tAUTOSTART")
+	for _, v := range vms {
+		feat, logins, agent := "?", "?", "?"
+		if o := recordOpts(v.Name); o != nil {
+			feat, logins, agent = o.features.canonical(), o.logins, o.agent
+			if o.persist != "" {
+				logins = tilde(o.persist)
+			}
+		}
+		proxy := "-"
+		if _, ok := proxyAlive(v.Name); ok {
+			proxy = ":" + readFirstLine(proxyPortFile(v.Name))
+		}
+		if exists(proxyAgentPlist(v.Name)) {
+			proxy += " (kept up)"
+		}
+		auto := "-"
+		if exists(launchAgent("io.lima-vm.autostart." + v.Name)) {
+			auto = "yes"
+		}
+		fmt.Fprintf(w, "%s\t%s\t%d\t%sG\t%s/%sG\t%s\t%s\t%s\t%s\t%s\n", v.Name, v.Status, v.CPUs,
+			gib(v.Memory), gib1(diskUsed(v.Dir)), gib(v.Disk), feat, logins, agent, proxy, auto)
+	}
+	w.Flush()
+
+	fmt.Println("\nCONFIG")
+	row := func(k, v string) { fmt.Printf("  %-15s %s\n", k, v) }
+	mounts := filepath.Join(configDir(), "vm-mounts")
+	if b, err := os.ReadFile(mounts); err == nil {
+		row("default mounts", strings.Join(lines(string(b)), "  ")+"   ("+tilde(mounts)+")")
+	} else {
+		row("default mounts", "none   ("+tilde(mounts)+")")
+	}
+	row("shared logins", tilde(sharedStore()))
+	if own, _ := filepath.Glob(ownStore("*")); len(own) > 0 {
+		for i := range own {
+			own[i] = filepath.Base(own[i])
+		}
+		row("own logins", strings.Join(own, " ")+"   ("+tilde(ownStore(""))+")")
+	}
+	row("vm records", tilde(filepath.Dir(recordFile("x"))))
+	row("lima", tilde(limaDir()))
+}
+
+// ---- vm doctor ---------------------------------------------------------------------
+
+func vmDoctor(args []string) {
+	c := &checker{}
+	var names []string
+	for _, a := range args {
+		switch a {
+		case "--fix":
+			c.fix = true
+		case "--all", "-a":
+		default:
+			names = append(names, a)
+		}
+	}
+	vms := limaVMs()
+	byName := map[string]limaVM{}
+	for _, v := range vms {
+		byName[v.Name] = v
+	}
+	for _, n := range names {
+		if _, ok := byName[n]; !ok {
+			die("no such VM '%s' (vm ls)", n)
+		}
+	}
+
+	fmt.Println("==> host")
+	if tpl := filepath.Join(limaDir(), "_templates/dotenv.yaml"); exists(tpl) {
+		c.ok("template", tilde(tpl))
+	} else {
+		c.warn("template", tilde(tpl)+" is missing — chezmoi apply")
+	}
+	var mem int64
+	for _, v := range vms {
+		if v.Status == "Running" {
+			mem += v.Memory
+		}
+	}
+	if g := int64(hostMemGiB()); g > 0 && mem>>30 > g*3/4 {
+		c.warn("memory", fmt.Sprintf("running VMs hold %s of %d GiB — vm resize, or stop one", gib(mem), g))
+	} else {
+		c.ok("memory", gib(mem)+" GiB held by running VMs")
+	}
+	for _, s := range append([]string{sharedStore()}, globOr(ownStore("*"))...) {
+		if fi, err := os.Stat(s); err == nil && fi.Mode().Perm()&0o077 != 0 {
+			s := s
+			c.problem("logins", tilde(s)+" is readable by others", func() bool { return os.Chmod(s, 0o700) == nil })
+		}
+	}
+	for _, n := range proxyNames() {
+		if _, ok := proxyAlive(n); !ok {
+			n := n
+			c.problem("proxy", "stale control socket for '"+n+"'", func() bool {
+				_ = os.Remove(proxyPortFile(n))
+				return os.Remove(proxyCtl(n)) == nil
+			})
+		}
+	}
+	for _, p := range globOr(proxyAgentPlist("*")) {
+		n := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(p), proxyAgentLabel("")), ".plist")
+		if _, ok := byName[n]; !ok {
+			c.problem("proxy", "kept up for '"+n+"', which no longer exists", func() bool { return proxyAgentOff(n) })
+		}
+	}
+	for _, p := range globOr(recordFile("*")) {
+		if _, ok := byName[filepath.Base(p)]; !ok {
+			p := p
+			c.problem("record", "'"+filepath.Base(p)+"' is recorded but no longer exists", func() bool { return os.Remove(p) == nil })
+		}
+	}
+
+	for _, v := range vms {
+		if len(names) > 0 && !contains(names, v.Name) {
+			continue
+		}
+		fmt.Printf("==> %s\n", v.Name)
+		if recordOpts(v.Name) == nil {
+			c.line("note", "record", "none — 'vm rebuild' cannot recreate it")
+		}
+		if v.Status != "Running" {
+			c.line("note", "state", v.Status+" — not checked inside (vm start "+v.Name+")")
+			continue
+		}
+		flag := ""
+		if c.fix {
+			flag = " --fix"
+		}
+		if guestRun(v.Name, `m="$HOME/.local/bin/dotenv-maint"; [ -x "$m" ] || { echo "  WARN  tools     no dotenv-maint in this VM"; exit 1; }; exec "$m" doctor --quiet`+flag) != nil {
+			c.bad++
+			if !c.fix {
+				c.fixable++ // near enough: the guest printed which
+			}
+		}
+	}
+	fmt.Println()
+	c.summary("vm doctor")
+	if c.bad > 0 {
+		os.Exit(1)
+	}
+}
+
+func globOr(pattern string) []string { m, _ := filepath.Glob(pattern); return m }
+
+func contains(l []string, s string) bool {
+	for _, e := range l {
+		if e == s {
+			return true
+		}
+	}
+	return false
+}
+
+// ---- dotenv-maint doctor: the same, from inside a box ------------------------------
+
+func maintDoctor(fix, quietSummary bool) {
+	c := &checker{fix: fix}
+	self := func(args ...string) func() bool {
+		return func() bool { return selfRun(false, args[0], args[1:]...) == nil }
+	}
+
+	if repo := repoDir(); repo == "" {
+		c.warn("dotfiles", "no chezmoi source found")
+	} else {
+		rev, _ := out("git", "-C", repo, "log", "-1", "--format=%h %cs")
+		n, err := "", fmt.Errorf("offline")
+		if quiet("git", "-C", repo, "fetch", "--quiet") {
+			n, err = out("git", "-C", repo, "rev-list", "--count", "HEAD..@{upstream}")
+		}
+		switch {
+		case err != nil:
+			c.ok("dotfiles", rev+" (could not check for updates)")
+		case n == "0":
+			c.ok("dotfiles", rev)
+		default:
+			c.problem("dotfiles", rev+", "+n+" commit(s) behind", self("dotenv-maint", "update"))
+		}
+	}
+
+	var st syscall.Statfs_t
+	if syscall.Statfs("/", &st) == nil && st.Blocks > 0 {
+		pct := 100 - int(st.Bavail*100/st.Blocks)
+		msg := fmt.Sprintf("%d%% used, %.1f GiB free", pct, float64(st.Bavail)*float64(st.Bsize)/(1<<30))
+		if pct >= 85 {
+			c.problem("disk", msg, func() bool { maintClean(); return true })
+		} else {
+			c.ok("disk", msg)
+		}
+	}
+	if have("apt") {
+		s, _ := out("apt", "list", "--upgradable")
+		if n := strings.Count(s, "/"); n > 0 {
+			c.line("note", "packages", fmt.Sprintf("%d upgradable — dotenv-maint update --system", n))
+		}
+		if exists("/var/run/reboot-required") {
+			c.warn("restart", "needed (kernel/libc update) — vm stop + vm start")
+		}
+	}
+	if have("systemctl") {
+		if s, err := out("systemctl", "--failed", "--no-legend", "--plain"); err == nil && s != "" {
+			c.warn("services", fmt.Sprintf("%d failed unit(s) — systemctl --failed", len(lines(s))))
+		}
+	}
+
+	h := home()
+	store := readFirstLine(filepath.Join(configDir(), "persist-dir"))
+	switch {
+	case store == "":
+		c.ok("logins", "local to this box")
+	case !isDir(store):
+		c.warn("logins", "store "+store+" is not mounted — vm stop + vm start")
+	default:
+		kind := "shared"
+		if strings.Contains(store, "/vm-logins.d/") {
+			kind = "this VM only"
+		}
+		var local []string
+		for _, p := range persistPaths() {
+			rel := strings.TrimSuffix(p, "/")
+			if src := filepath.Join(h, rel); exists(src) && !linksTo(src, filepath.Join(store, rel)) {
+				local = append(local, rel)
+			}
+		}
+		if len(local) > 0 {
+			c.problem("logins", "not in the store yet: "+strings.Join(local, " "), self("dotenv-persist", "link"))
+		} else {
+			c.ok("logins", kind+" ("+store+")")
+		}
+	}
+	if isSymlink(filepath.Join(h, ".config/op")) {
+		c.problem("1password", "~/.config/op is a symlink, which op refuses", self("dotenv-persist", "unshare", ".config/op"))
+	}
+
+	if have("git") {
+		if name, mail := gitGet("user.name"), gitGet("user.email"); mail == "" {
+			c.warn("identity", "no git user.email — commits will fail")
+		} else {
+			c.ok("identity", name+" <"+mail+">")
+		}
+		key := gitGet("user.signingkey")
+		broken := ""
+		if key == "" || gitGet("commit.gpgsign") != "true" {
+			broken = "off"
+		} else if !strings.HasPrefix(key, "key::") && !exists(key) {
+			broken = key + " does not exist"
+		}
+		// Only repair when the mode is not in doubt: a locked 1Password must not make
+		// a box that signs with your key mint one of its own.
+		switch {
+		case broken != "" && len(agentKeys()) > 0:
+			c.problem("signing", broken, self("git-signing", "setup", "--agent", "--force"))
+		case broken != "" && strings.Contains(store, "/vm-logins.d/"):
+			c.problem("signing", broken, self("git-signing", "setup", "--local", "--force"))
+		case broken != "":
+			c.warn("signing", broken+" — unlock 1Password, connect with 'vm ssh', then: git-signing setup")
+		default:
+			c.ok("signing", key)
+		}
+		switch n := len(agentKeys()); {
+		case authMode() == "https" && !ghHasToken():
+			c.warn("git auth", "https, but gh is not logged in — gh auth login")
+		case authMode() == "https":
+			c.ok("git auth", "https with this box's own gh token")
+		case n == 0:
+			c.warn("git auth", "ssh, but no key in the agent — connect with 'vm ssh', unlock 1Password")
+		default:
+			c.ok("git auth", fmt.Sprintf("ssh, %d key(s) in the forwarded agent", n))
+		}
+	}
+
+	if !quietSummary {
+		c.summary("dotenv-maint doctor")
+	}
+	if c.bad > 0 {
+		os.Exit(1)
+	}
+}

@@ -245,3 +245,27 @@ func TestRetireRemovesOnlyStoreLinks(t *testing.T) {
 		t.Fatal("a real local file must be left alone")
 	}
 }
+
+func TestParseLimaList(t *testing.T) {
+	vms := parseLimaList(`{"name":"work","status":"Running","dir":"/l/work","cpus":2,"memory":4294967296,"disk":32212254720}
+garbage
+{"name":"box","status":"Stopped","cpus":4,"memory":8589934592,"disk":64424509440}`)
+	if len(vms) != 2 || vms[0].Name != "box" || vms[1].CPUs != 2 || gib(vms[1].Memory) != "4" || vms[1].Dir != "/l/work" {
+		t.Fatalf("%+v", vms)
+	}
+}
+
+func TestChecker(t *testing.T) {
+	c := &checker{}
+	c.problem("x", "broken", func() bool { t.Fatal("repaired without --fix"); return true })
+	c.warn("y", "odd")
+	if c.bad != 2 || c.fixable != 1 {
+		t.Fatalf("%+v", c)
+	}
+	c = &checker{fix: true}
+	c.problem("x", "broken", func() bool { return true })
+	c.problem("x", "broken", func() bool { return false })
+	if c.bad != 1 || c.done != 1 {
+		t.Fatalf("%+v", c)
+	}
+}

@@ -10,13 +10,8 @@ import (
 	"strings"
 )
 
-// vm proxy — browse the VM's network (including whatever its VPN reaches) from the Mac.
-// An SSH dynamic forward makes the VM a SOCKS5 proxy; with SOCKS5 the browser hands
-// over the HOSTNAME, so DNS resolves in the VM too — the point for split-horizon names.
-//
-// Backgrounding rides on ssh's own ControlMaster rather than a pid file: -M puts a
-// control socket on disk, and `-O check` / `-O exit` query and stop that exact
-// connection. No pid to go stale, no risk of signalling an unrelated ssh.
+// vm proxy: an SSH dynamic forward (SOCKS5, so DNS resolves in the VM), backgrounded
+// with ssh ControlMaster — the control socket replaces a pid file.
 
 const proxyUsage = "usage: vm proxy <name> [port] [--foreground] | ensure <name> [port] [--quiet] | open <name> [url] | autostart <name> [port] | autostart off <name> | status | stop [name]"
 
@@ -45,10 +40,8 @@ func proxyNames() []string {
 	return res
 }
 
-// A Mac sleep tends to leave the master WEDGED rather than dead: the socket looks fine,
-// nothing flows. ServerAlive turns wedged into dead within a minute, which status and
-// ensure can see and replace. ExitOnForwardFailure makes a failed -D bind fail the
-// command instead of leaving a proxyless master behind.
+// ServerAlive turns a master wedged by a Mac sleep into a dead one; ExitOnForwardFailure
+// makes a failed -D bind fail the command.
 var sshKeepalive = []string{"-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4", "-o", "ExitOnForwardFailure=yes"}
 
 func vmProxy(args []string) {
@@ -236,10 +229,7 @@ func proxyAgentOff(name string) bool {
 	return true
 }
 
-// proxyAgentXML is the LaunchAgent: `vm proxy ensure` at login and once a minute after.
-// The interval is the half that matters — ensure is a no-op while the proxy is alive
-// and replaces it once ServerAlive has turned a wedged one into a dead one, so after a
-// sleep the proxy is back before you have noticed it was gone.
+// proxyAgentXML is the LaunchAgent: `vm proxy ensure` at login and every minute.
 func proxyAgentXML(self, name, port, limaHome, logFile string) string {
 	args := []string{self, "vm", "proxy", "ensure", name}
 	if port != "" {

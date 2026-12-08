@@ -30,18 +30,8 @@ by rename(), which replaces the symlink with a real file. The newer copy wins, a
 loser is kept as .dotenv-bak rather than deleted. ~/.zshrc re-runs it on every shell.
 `
 
-// Paths are relative to $HOME. A trailing / means "link the whole directory".
-//
-// NOT here on purpose:
-//   - ~/.config/op: the 1Password CLI refuses to run when its config directory is a
-//     symlink. Share credential FILES, not config directories.
-//   - atuin's history.db: SQLite over a virtiofs/sshfs mount risks corruption, and the
-//     key + session below are what let `atuin sync` pull the history anyway.
-//
-// The runai entries are what make that CLI installable on a fresh VM at all (its
-// download endpoints sit behind the SSO token in authentication.json).
-// id_ed25519_vm is the signing key `git-signing` makes for a VM with no forwarded SSH
-// agent, kept so a rebuild comes back with the key GitHub already knows.
+// Relative to $HOME; a trailing / links the whole directory. Credential FILES only:
+// op refuses a symlinked config dir, and SQLite (atuin history.db) corrupts on a mount.
 var defaultPersistPaths = []string{
 	".local/share/atuin/key",
 	".local/share/atuin/session",
@@ -55,10 +45,7 @@ var defaultPersistPaths = []string{
 	".ssh/id_ed25519_vm.pub",
 }
 
-// Paths that USED to be shared and must not be any more. Claude Code is one login and
-// one session store per VM: a shared OAuth refresh token is rotated by whichever VM
-// refreshes first, which silently logs every other VM out. `link` removes any symlink
-// still pointing into the store for these.
+// Used to be shared; `link` removes links to the store. Claude Code is per VM.
 var retiredPersistPaths = []string{".claude/.credentials.json", ".claude.json", ".claude/projects/"}
 
 func persistListFile() string { return filepath.Join(configDir(), "persist-paths") }
@@ -216,10 +203,7 @@ func persistMain(args []string) {
 
 	switch cmd {
 	case "link":
-		// ~/.zshrc re-links on every shell start, so runs overlap (tmux restoring a
-		// session opens its panes at once). Two racing over the same move pair could
-		// drop a credential, so losing the race exits quietly; a lock older than a
-		// minute is from a run that was killed, and is taken over.
+		// Shell starts overlap (tmux restore): the loser exits, a stale lock is taken over.
 		lock := filepath.Join(configDir(), ".persist-lock")
 		if fi, err := os.Stat(lock); err == nil && time.Since(fi.ModTime()) > time.Minute {
 			_ = os.Remove(lock)

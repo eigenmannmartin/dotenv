@@ -42,9 +42,21 @@
 .local/bin/cisco-vpn
 {{ end }}
 
-{{/* Lima lives on the host that runs the VMs — which is the Mac. Shipping VM
-     templates and the `vm` wrapper into a guest would just be confusing. */}}
-{{ if ne .chezmoi.os "darwin" }}
+{{/* The Mac only hosts the VMs: it gets `vm` and the Lima template, and none of the
+     tools meant for working inside a box. A guest gets the reverse. */}}
+{{ if eq .chezmoi.os "darwin" }}
+.config/nvim
+.config/gh-dash
+.config/direnv
+.config/lazygit
+.config/k9s
+.config/sofka
+.local/bin/dx
+.local/bin/secrets
+.local/bin/git-signing
+.local/bin/dotenv-persist
+.local/bin/dotenv-maint
+{{ else }}
 .lima
 .local/bin/vm
 {{ end }}

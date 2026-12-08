@@ -40,7 +40,6 @@ against the agent's key lines, i.e. the 1Password item title.
 `
 
 const (
-	opSSHSign  = "/Applications/1Password.app/Contents/MacOS/op-ssh-sign"
 	insteadKey = "url.https://github.com/.insteadOf"
 	credKey    = "credential.https://github.com.helper"
 )
@@ -130,13 +129,8 @@ func setupAgent(pat string) {
 	}
 	gitSet("gpg.format", "ssh")
 	gitSet("user.signingkey", pub)
-	// op-ssh-sign exists on the Mac only. Anywhere else an inherited setting would point
-	// git at a program that is not there, so make sure the stock signer is what runs.
-	if exists(opSSHSign) {
-		gitSet("gpg.ssh.program", opSSHSign)
-	} else {
-		gitSet("--unset", "gpg.ssh.program")
-	}
+	// An inherited op-ssh-sign setting would point git at a Mac-only program.
+	gitSet("--unset", "gpg.ssh.program")
 	trustKey(key)
 	f := strings.Fields(key)
 	fmt.Printf("==> git-signing: signing through the SSH agent with: %s %.16s… %s\n", f[0], f[1], strings.Join(f[2:], " "))

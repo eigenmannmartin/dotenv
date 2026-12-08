@@ -45,21 +45,6 @@ autoload -Uz add-zsh-hook
 add-zsh-hook chpwd _dotenv_project_badge
 _dotenv_project_badge
 
-# Vendor blocks appended by macOS installers. Hardcoded /Users/martin paths, so they're
-# macOS-only by construction — and actively wrong in a Lima VM, where the Mac home is
-# mounted read-only at that same path and anything found there is a Mach-O binary that
-# cannot execute on Linux. Guarded rather than deleted so the installers can re-append.
-if [[ "$OSTYPE" == darwin* ]]; then
-  # Added by LM Studio CLI (lms)
-  export PATH="$PATH:/Users/martin/.lmstudio/bin"
-  export PATH="$PATH:/Users/martin/flutter/bin"
-  # End of LM Studio CLI section
-
-  # The following lines have been added by Docker Desktop to enable Docker CLI completions.
-  fpath=(/Users/martin/.docker/completions $fpath)
-  # End of Docker CLI completions
-fi
-
 # Completions that tools install for themselves. `backlog completion install --shell zsh`
 # drops _backlog here, and its own advice is to add exactly this line — but the dir is on
 # no default fpath, so without it the completions are written and then silently ignored.

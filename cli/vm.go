@@ -11,46 +11,32 @@ import (
 	"strings"
 )
 
-const vmUsage = `vm — purpose-built Lima VMs from this dotfiles repo. Runs on the HOST (the Mac).
+const vmUsage = `vm — purpose-built Lima VMs from this dotfiles repo. Runs on the Mac.
 
-  vm new scratch                        throwaway box: shell only, fastest build
-  vm new work --profile devlite         + neovim/LazyVim, lazygit, node, devcontainer
-  vm new hsg  --profile vpn             + openconnect/cisco-vpn
-  vm new lab  --profile k8s,vpn         profiles combine (also: --profile k8s --profile vpn)
-  vm new work --mount ~/code --mount ~/notes:ro     share just these dirs
-  vm new box  --profile ai              + claude code & codex CLIs — ISOLATED, see below
-  vm new box  --profile ai,op --op-token op://Private/box-sa/credential
-  vm new big  --profile full --cpus 8 --memory 16 --disk 120 --autostart
+  vm                                    overview: host resources, every VM, config
+  vm new <name> [--profile P[,P…]] [--mount DIR[:ro]]… [--cpus N] [--memory GiB] [--disk GiB]
+                [--logins shared|own|none] [--forward-agent|--no-forward-agent]
+                [--autostart] [--op-token op://…]
+  vm ls | shell <name> [cmd…] | ssh <name> [-t] [cmd…] | start|stop|rm <name>
+  vm resize <name> [--cpus N] [--memory GiB] [--disk GiB]      disk can only grow
+  vm rebuild <name> [new options…]      delete + recreate as it was made
+  vm autostart <name> [on|off]          start at Mac login
+  vm update [name…|--all] [--system] [--clean]   dotfiles; apt upgrade; free disk
+  vm doctor [name…] [--fix]             check host + running VMs, repair what is safe to
 
-  vm ls | vm shell <name> [cmd…] | vm ssh <name> [-t] [cmd…] | vm start|stop|rm <name>
-  vm resize work --cpus 8 --memory 16   change a VM after the fact (disk can only grow)
-  vm rebuild work [new-options…]        delete + recreate with the options it was made with
-  vm autostart work [on|off]            start the VM when you log in to the Mac
-  vm update [name…|--all] [--system] [--clean]   pull dotfiles + apply; apt upgrade; free disk
-  vm doctor [name…|--all]               disk, pending updates, restart-needed, logins, signing
+  vm proxy <name> [port]                SOCKS5 on :1080 through that VM (its VPN)
+  vm proxy open <name> [url]            …and a Chrome window that uses it
+  vm proxy autostart <name> [port] | autostart off <name> | status | stop [name]
 
-  vm proxy hsg [port]                   SOCKS5 on :1080 — browse via that VM's VPN
-  vm proxy open hsg [url]               …and a Chrome window that uses it (own profile)
-  vm proxy autostart hsg [port]         keep it up: at login, and re-checked every minute
-  vm proxy ensure hsg | status | stop [name] | autostart off hsg | hsg --foreground
+Profiles: min | devlite | dev | k8s | vpn | ai | docker | op | full — they combine, and
+set the size (min 2 cpu/2 GiB/20 GiB … docker 4/8/80), capped to this Mac.
 
-Profiles: min | devlite | dev | k8s | vpn | ai | docker | op | full. Everything except
-min and op implies devlite. --features names features directly.
+The Mac's home is NOT shared: --mount what a VM needs; ~/.config/dotenv/vm-mounts lists
+the directories every VM gets.
 
-Size follows the profile (core 2 cpu/2 GiB/20 GiB … ai 4/8/60, docker 4/8/80), capped
-to this Mac; --cpus/--memory/--disk win.
-
-Your home directory is NOT shared. Share directories explicitly with --mount, writable
-unless you say :ro; the ones you always want go in ~/.config/dotenv/vm-mounts.
-
-Logins (atuin, gh, op…) live in a small host directory so they survive a rebuild:
-  --logins shared   one store for every such VM: log in once, anywhere   (the default)
-  --logins own      a store only THIS VM sees: survives its rebuild, shared with no one
-  --logins none     nothing leaves the VM                  (--persist DIR picks a path)
-A VM with the ai feature is ISOLATED by default: --logins own, and the Mac's SSH agent
-is NOT forwarded into it — an agent gets its own gh token, its own 1Password service
-account and its own signing key, never yours. --logins shared and --forward-agent opt
-back in, one at a time.
+Logins live in a directory on the Mac and survive a rebuild. An ai VM is isolated by
+default: a login store of its own and no forwarded SSH agent, so an agent never holds
+your gh token or your keys. Everything else shares one store and gets the agent.
 `
 
 // ---- features and sizes ----------------------------------------------------------
@@ -75,10 +61,8 @@ var profiles = map[string][]string{
 
 type vmSize struct{ cpus, mem, disk int }
 
-// Lima's own default is 4 cpus / 4 GiB / 100 GiB for everything: too much for a
-// shell-only scratch box, too little for one running an agent plus a toolchain. A VM
-// gets the largest value in each column across its features. The disk is sparse (a
-// ceiling, not an allocation) but can never shrink, which is why these start small.
+// Lima defaults to 4/4/100 for everything; a VM gets the max per column over its
+// features. Disks are sparse but cannot shrink, so these start small.
 var sizes = map[string]vmSize{
 	"core": {2, 2, 20}, "op": {2, 2, 20},
 	"devlite": {2, 4, 30}, "vpn": {2, 4, 30},
@@ -247,11 +231,8 @@ func parseNew(args []string) (*newOpts, error) {
 	if len(o.features) == 0 {
 		o.features["core"] = true // no flags at all -> the cheapest useful box
 	}
-	// An agent box is isolated unless told otherwise. What the two halves protect:
-	//  - its own login store, so the gh token / 1Password service account an agent can
-	//    read are ones minted for THAT box, and revoking them touches nothing else;
-	//  - no forwarded SSH agent, because that hands the guest every key in the Mac's
-	//    1Password agent: push to any repo you can push to, sign as you.
+	// An agent box is isolated unless told otherwise: its own login store, and no
+	// forwarded SSH agent (which would offer the guest every key in 1Password).
 	isolated := o.features["ai"]
 	if o.logins == "" {
 		o.logins = map[bool]string{true: "own", false: "shared"}[isolated]
@@ -396,12 +377,15 @@ func setAutostart(name string, on bool) error {
 // ---- commands ------------------------------------------------------------------------
 
 func vmMain(args []string) {
-	if isHelp(args) {
+	if len(args) > 0 && isHelp(args) {
 		fmt.Print(vmUsage)
 		return
 	}
 	if !have("limactl") {
 		die("limactl not found — install Lima on the host (brew install lima)")
+	}
+	if len(args) == 0 {
+		args = []string{"overview"}
 	}
 	cmd, args := args[0], args[1:]
 	needName := func(usage string) string {
@@ -440,6 +424,8 @@ func vmMain(args []string) {
 		vmUpdate(args)
 	case "doctor":
 		vmDoctor(args)
+	case "overview", "status":
+		vmOverview()
 	case "ls", "list":
 		execReplace(nil, "limactl", append([]string{"list"}, args...)...)
 	case "shell", "sh":
@@ -466,10 +452,7 @@ func vmMain(args []string) {
 	}
 }
 
-// seedGitIdentity copies this machine's git identity into the login store, once.
-// Nothing else ever put one in a VM, so the first `git commit` in a fresh box died with
-// "Author identity unknown". A separate fragment rather than the whole ~/.gitconfig,
-// because that file points commit signing at /Applications/1Password.app.
+// seedGitIdentity copies the host's git identity into the login store, once.
 func seedGitIdentity(store string) {
 	ident := filepath.Join(store, ".config/git/identity")
 	if exists(ident) || !have("git") {
@@ -634,10 +617,7 @@ func vmNew(name string, args []string) {
 			warn("could not enable autostart — try: vm autostart %s", name)
 		}
 	}
-	// Commit signing, done from here rather than in provisioning because only an ssh
-	// session carries the forwarded agent. With an agent it picks your GitHub key out
-	// of it; without one it makes this VM a key of its own and prints the public half
-	// to register. Never fatal: the VM is built either way.
+	// Only an ssh session carries the forwarded agent, so signing is set up from here.
 	fmt.Println()
 	if err := guestRun(name, `exec "$HOME/.local/bin/git-signing" setup`); err != nil {
 		warn("commit signing not set up — run 'git-signing setup' in the VM")
@@ -780,22 +760,5 @@ func vmUpdate(args []string) {
 	}
 	if len(failed) > 0 {
 		die("update failed in: %s", strings.Join(failed, " "))
-	}
-}
-
-func vmDoctor(args []string) {
-	if len(args) == 0 {
-		args = []string{"--all"}
-	}
-	_ = run("limactl", "list")
-	names, _ := pickVMs(args)
-	for _, n := range names {
-		fmt.Printf("\n==> %s\n", n)
-		_ = guestRun(n, `if [ -x "$HOME/.local/bin/dotenv-maint" ]; then exec "$HOME/.local/bin/dotenv-maint" status; else echo "  no dotenv-maint here yet — run: vm update `+n+`"; fi`)
-		if b, err := os.ReadFile(recordFile(n)); err == nil {
-			fmt.Printf("  created with:  vm new %s %s\n", n, strings.Join(strings.Fields(string(b)), " "))
-		} else {
-			fmt.Println("  created with:  unknown (predates 'vm rebuild')")
-		}
 	}
 }

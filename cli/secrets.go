@@ -7,7 +7,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
 )
 
@@ -98,11 +97,6 @@ func installOp() {
 	}
 	var err error
 	switch {
-	case runtime.GOOS == "darwin":
-		if !have("brew") {
-			die("install Homebrew first, or grab the CLI from 1password.com/downloads/command-line")
-		}
-		err = run("brew", "install", "--cask", "1password-cli")
 	case have("apt-get"):
 		err = run("sh", "-c", installOpLinux)
 	default:

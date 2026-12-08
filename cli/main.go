@@ -1,9 +1,5 @@
-// dotenv-tools — the dotfiles' own commands, as one binary.
-//
-// It is a multi-call binary: chezmoi installs it as ~/.local/bin/dotenv-tools and
-// symlinks vm, dx, secrets, git-signing, dotenv-persist and dotenv-maint to it, and it
-// picks the command from the name it was started under. `dotenv-tools <command> …`
-// works too, which is how the commands call each other.
+// dotenv-tools is a multi-call binary: chezmoi symlinks vm, dx, secrets, git-signing,
+// dotenv-persist and dotenv-maint to it, and it runs the one it was started as.
 package main
 
 import (
