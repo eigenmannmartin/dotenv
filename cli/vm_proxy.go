@@ -162,8 +162,8 @@ func proxyStart(name string, args []string, ensure bool) {
 		}
 		return
 	}
-	// A unix socket path is capped at ~104 bytes, and ssh fails confusingly past it.
-	if len(proxyCtl(name)) > 100 {
+	// The limit of sshArgs; ssh fails confusingly past it.
+	if len(proxyCtl(name)) > 86 {
 		die("control socket path too long — set XDG_STATE_HOME to something shorter")
 	}
 	if err := os.MkdirAll(stateDir(), 0o700); err != nil {
