@@ -18,15 +18,7 @@ fi
 # (A $TERM with no terminfo entry on this machine makes tmux refuse to start.)
 [ -r "$HOME/.config/dotenv/term-guard.sh" ] && . "$HOME/.config/dotenv/term-guard.sh"
 
-if command -v oh-my-posh >/dev/null; then
-  _omp_cfg="$HOME/.config/oh-my-posh/config.omp.json"
-  if [[ -r "$_omp_cfg" ]]; then
-    eval "$(oh-my-posh init zsh --config "$_omp_cfg")"
-  else
-    eval "$(oh-my-posh init zsh)"
-  fi
-  unset _omp_cfg
-fi
+command -v oh-my-posh >/dev/null && eval "$(oh-my-posh init zsh --config "$HOME/.config/oh-my-posh/config.omp.json")"
 
 typeset -gA DOTENV_PROJECT_COLOR_MAP=(
   hsg        '#a6da95'   # green
@@ -85,8 +77,6 @@ _dotenv_project_badge
 # Startup dragging? `compinit -C` skips the security check entirely.
 autoload -Uz compinit && compinit -i
 
-[ -f "$HOME/.local/bin/env" ] && . "$HOME/.local/bin/env"
-
 # XDG: make lazygit & friends read ~/.config
 export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
 
@@ -95,9 +85,6 @@ export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
 # VM — after which the refreshed token is no longer shared and `vm rm` takes it with it.
 # Backgrounded so a slow host mount can't stall the prompt; a no-op without a persist dir.
 [ -x "$HOME/.local/bin/dotenv-persist" ] && ("$HOME/.local/bin/dotenv-persist" link >/dev/null 2>&1 &)
-
-# atuin — one shared history, synced from the server once `secrets login atuin` has run.
-command -v atuin >/dev/null && eval "$(atuin init zsh)"
 
 if command -v eza >/dev/null; then
   alias ls='eza --icons --group-directories-first --color=auto'
@@ -133,7 +120,7 @@ zle -N _sudo_toggle
 bindkey -M emacs '\e\e' _sudo_toggle
 bindkey -M viins '\e\e' _sudo_toggle
 
-_src() { local f; for f in "$@"; do [[ -r "$f" ]] && { source "$f"; return 0; }; done; return 1; }
+_src() { [[ -r "$1" ]] && source "$1"; }
 command -v fzf >/dev/null && eval "$(fzf --zsh 2>/dev/null)"
 if command -v fzf >/dev/null; then
   export FZF_DEFAULT_OPTS="\
@@ -156,17 +143,30 @@ if command -v fzf >/dev/null; then
   export FZF_CTRL_T_OPTS="--preview 'bat --color=always --style=numbers --line-range :300 {} 2>/dev/null || eza -la --color=always --icons=always {}'"
   export FZF_ALT_C_OPTS="--preview 'eza --tree --level=2 --color=always --icons=always {} | head -200'"
 fi
+# atuin — one shared history, synced once `secrets login atuin` has run. After
+# `fzf --zsh`, which also binds Ctrl-R: the later one wins.
+command -v atuin >/dev/null && eval "$(atuin init zsh)"
 # fzf-tab needs compinit first.
 _src "$HOME/.local/share/fzf-tab/fzf-tab.plugin.zsh"
 zstyle ':fzf-tab:*' use-fzf-default-opts yes
 zstyle ':fzf-tab:complete:cd:*' fzf-preview 'eza --tree --level=2 --color=always --icons=always $realpath 2>/dev/null'
 zstyle ':fzf-tab:complete:*:*' fzf-preview 'bat --color=always --style=plain --line-range :200 $realpath 2>/dev/null || eza -la --color=always --icons=always $realpath 2>/dev/null'
 command -v zoxide >/dev/null && eval "$(zoxide init zsh)"
-_src "$HOME/.local/share/zsh-autosuggestions/zsh-autosuggestions.zsh" /usr/share/zsh-autosuggestions/zsh-autosuggestions.zsh
+# zsh-abbr takes Space and accept-line, so it loads before the two plugins that wrap widgets.
+_src "$HOME/.local/share/zsh-abbr/zsh-abbr.zsh"
+_src "$HOME/.local/share/zsh-autosuggestions/zsh-autosuggestions.zsh"
 # fast-syntax-highlighting MUST be sourced last.
-_src "$HOME/.local/share/zsh-fast-syntax-highlighting/fast-syntax-highlighting.plugin.zsh" /usr/share/zsh-fast-syntax-highlighting/fast-syntax-highlighting.plugin.zsh
-# fzf --zsh also binds Ctrl-R, so rebind atuin after.
-command -v atuin >/dev/null && { bindkey '^r' atuin-search 2>/dev/null; bindkey -M viins '^r' atuin-search 2>/dev/null; }
+_src "$HOME/.local/share/zsh-fast-syntax-highlighting/fast-syntax-highlighting.plugin.zsh"
+
+# Shorthands expand in place where zsh-abbr loaded, so history keeps the real command;
+# aliases otherwise. -S: not saved to abbr's user file; -f: also over a command (gs is
+# Ghostscript); -qq: silently.
+_short() {
+  local a
+  for a; do
+    if (( $+widgets[abbr-expand-and-insert] )); then abbr -S -qq -f "$a"; else alias "$a"; fi
+  done
+}
 
 # Tab accepts the autosuggestion if showing, else falls through to fzf-tab; bind AFTER both widgets load.
 _tab_accept_or_complete() {
@@ -196,31 +196,39 @@ fi
 
 if command -v kubectl >/dev/null; then
   source <(kubectl completion zsh) 2>/dev/null
-  alias k=kubectl
+  _short k=kubectl
   compdef k=kubectl 2>/dev/null
 fi
 
 command -v gh >/dev/null && alias ghd='gh dash'
 
-# gwt <branch> -> linked worktree in a sibling dir (+ cd into it)
-gwt() {
-  local top br dir
-  top=$(git rev-parse --show-toplevel 2>/dev/null) || { print -u2 "gwt: not in a git repo"; return 1; }
-  br=${1:?usage: gwt <branch>}
-  dir="${top}.${br//\//-}"
-  [[ -d "$dir" ]] && { cd "$dir"; return; }
-  if git show-ref --quiet "refs/heads/$br"; then git worktree add "$dir" "$br"
-  else git worktree add -b "$br" "$dir"; fi && cd "$dir"
-}
-gwt-rm() {  # gwt-rm <branch>: remove the worktree created by gwt
-  local main br=${1:?usage: gwt-rm <branch>}
-  main=$(git worktree list --porcelain 2>/dev/null | awk 'NR==1{print $2}')
-  [[ -n "$main" ]] && git worktree remove "${main}.${br//\//-}"
-}
+# worktrunk: worktrees in sibling <repo>.<branch> dirs (`wt switch -c <branch>`, `wt list`,
+# `wt merge`, `wt remove`); its function is what lets it cd. Not `wt config shell install`:
+# that edits this file, which chezmoi owns.
+if command -v wt >/dev/null; then
+  eval "$(command wt config shell init zsh)"
+else
+  # gwt <branch> -> linked worktree in a sibling dir (+ cd into it)
+  gwt() {
+    local top br dir
+    top=$(git rev-parse --show-toplevel 2>/dev/null) || { print -u2 "gwt: not in a git repo"; return 1; }
+    br=${1:?usage: gwt <branch>}
+    dir="${top}.${br//\//-}"
+    [[ -d "$dir" ]] && { cd "$dir"; return; }
+    if git show-ref --quiet "refs/heads/$br"; then git worktree add "$dir" "$br"
+    else git worktree add -b "$br" "$dir"; fi && cd "$dir"
+  }
+  gwt-rm() {  # gwt-rm <branch>: remove the worktree created by gwt
+    local main br=${1:?usage: gwt-rm <branch>}
+    main=$(git worktree list --porcelain 2>/dev/null | awk 'NR==1{print $2}')
+    [[ -n "$main" ]] && git worktree remove "${main}.${br//\//-}"
+  }
+fi
 
 command -v bat >/dev/null && export MANPAGER="sh -c 'col -bx | bat -l man -p'" MANROFFOPT='-c'
 
-alias g='git' gs='git status -sb' gd='git diff' gl='git log --oneline -20' gco='git checkout' gp='git push' gpl='git pull'
+_short g='git' gs='git status -sb' gd='git diff' gl='git log --oneline -20' gco='git checkout' gp='git push' gpl='git pull'
+unfunction _short
 alias ..='cd ..' ...='cd ../..' ....='cd ../../..'
 
 # Opt-in tmux auto-start (off by default: start tmux manually). Enable with TMUX_AUTOSTART=1 for interactive

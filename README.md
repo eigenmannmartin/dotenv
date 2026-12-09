@@ -247,7 +247,8 @@ comes from `docker`):
 |---|---|
 | `jq` | query & transform JSON (`-o json`, API output) |
 | `gh` / `ghd` | GitHub CLI (PRs/issues/reviews) + `gh dash` TUI dashboard (Catppuccin) |
-| `gwt <branch>` | spin up a linked git **worktree** in a sibling dir (`gwt-rm` removes it) |
+| `wt switch -c <branch>` | a linked git **worktree** in a sibling dir, and cd into it (worktrunk: `wt list`, `wt merge`, `wt remove`; `gwt`/`gwt-rm` where it is missing) |
+| `g gs gd gl gco gp gpl` | git shorthands that expand as you type (zsh-abbr), so history keeps the real command; `k` for kubectl |
 | `btop` | system monitor (CPU/mem/net/processes) |
 | `cisco-vpn` | Cisco AnyConnect VPN with **Entra ID SSO** from the headless VM — see [below](#cisco-vpn-entra-id-sso-from-the-lima-vm) |
 | kitty `ctrl+shift+p>…` | hints: grab a path (`f`), file:line (`n`), git hash (`h`), or line (`l`) off the screen |
