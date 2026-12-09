@@ -102,10 +102,11 @@ func maintClean() {
 	if have("journalctl") {
 		silent(sudo("journalctl", "--vacuum-time=14d"))
 	}
-	// Dangling images, stopped containers, unused networks and build cache. Not --all
-	// and not --volumes: tagged images and volumes are things you may still want.
+	// Dangling images and build cache only. Stopped containers stay — after a VM restart
+	// that is every devcontainer — and so do tagged images and volumes.
 	if have("docker") && quiet("docker", "info") {
-		silent(exec.Command("docker", "system", "prune", "-f"))
+		silent(exec.Command("docker", "image", "prune", "-f"))
+		silent(exec.Command("docker", "builder", "prune", "-f"))
 	}
 	// A VM's disk is a sparse file on the Mac that only ever grows. Deleting files in
 	// the guest does not shrink it; discarding the freed blocks does.

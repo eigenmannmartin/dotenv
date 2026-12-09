@@ -18,7 +18,7 @@ use_op() {
   for pair in "$@"; do
     name="${pair%%=*}"; ref="${pair#*=}"
     if [ "$name" = "OP_ACCOUNT" ]; then export OP_ACCOUNT="$ref"; continue; fi
-    if val="$(OP_SERVICE_ACCOUNT_TOKEN="${tok:-${OP_SERVICE_ACCOUNT_TOKEN:-}}" op read "$ref" 2>/dev/null)" && [ -n "$val" ]; then
+    if val="$([ -z "$tok" ] || export OP_SERVICE_ACCOUNT_TOKEN="$tok"; op read "$ref" 2>/dev/null)" && [ -n "$val" ]; then
       export "$name=$val"
     else
       log_error "op read failed for $name ($ref) — unlock 1Password / check OP_ACCOUNT & ref (in a VM: secrets check)"

@@ -2,9 +2,12 @@
 # Prefix-less fzf project switcher: pick a project, create-or-switch a tmux session named after it. Bound to M-f.
 set -euo pipefail
 
-# Defaults to ~/code; set DOTENV_CODE_ROOT where projects live elsewhere (e.g. a VM
-# that clones somewhere else). Without a match this exits 0 and M-f looks broken.
+# Defaults to ~/code — in a VM, the Mac's ~/code, which a --mount leaves at its Mac
+# path. Set DOTENV_CODE_ROOT where projects live elsewhere.
 root="${DOTENV_CODE_ROOT:-$HOME/code}"
+if [ ! -d "$root" ]; then
+  for d in /Users/*/code; do [ -d "$d" ] && root="$d" && break; done
+fi
 if [ ! -d "$root" ]; then
   echo "tmux-sessionizer: '$root' does not exist — set DOTENV_CODE_ROOT to your projects dir" >&2
   sleep 2

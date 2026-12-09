@@ -3,8 +3,8 @@ package main
 import (
 	"bufio"
 	"fmt"
+	"math"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -127,6 +127,7 @@ type newOpts struct {
 	features                      featureSet
 	mounts                        []string // raw --mount specs, in order
 	noMounts                      bool
+	mountAt                       []int  // where in the arguments each mount's value is
 	logins                        string // shared | own | none
 	agent                         string // "", "on", "off"
 	autostart                     bool
@@ -161,7 +162,7 @@ func parseNew(args []string) (*newOpts, error) {
 			}
 		case "--mount", "-m": // paths can contain commas, so this does NOT split
 			if v, err = val(); err == nil {
-				o.mounts = append(o.mounts, v)
+				o.mounts, o.mountAt = append(o.mounts, v), append(o.mountAt, i)
 			}
 		case "--no-mounts":
 			o.noMounts = true
@@ -187,12 +188,11 @@ func parseNew(args []string) (*newOpts, error) {
 				}
 				o.opToken = v
 			}
-		case "--cpus":
-			o.cpus, err = val()
-		case "--memory":
-			o.memory, err = val()
-		case "--disk":
-			o.disk, err = val()
+		case "--cpus", "--memory", "--disk":
+			if v, err = val(); err == nil {
+				err = sizeErr(a, v)
+				*map[string]*string{"--cpus": &o.cpus, "--memory": &o.memory, "--disk": &o.disk}[a] = v
+			}
 		case "--repo":
 			o.repo, err = val()
 		case "--ref":
@@ -250,9 +250,24 @@ func normMount(spec, cwd, homeDir string) string {
 	return spec
 }
 
-// addMount appends a normalised mount unless that location is already there (limactl
-// rejects duplicates). It dies on a missing directory: Lima would only fail the mount
-// at boot, leaving a VM that starts and then has no such directory.
+// sizeErr checks a --cpus/--memory/--disk value. limactl would too, but only once the VM
+// has been stopped (resize) or deleted (rebuild) for it.
+func sizeErr(flag, v string) error {
+	if flag == "--cpus" {
+		if n, err := strconv.Atoi(v); err != nil || n < 1 {
+			return fmt.Errorf("--cpus: '%s' is not a number of CPUs", v)
+		}
+		return nil
+	}
+	if f, err := strconv.ParseFloat(v, 32); err != nil || !(f > 0) || math.IsInf(f, 0) {
+		return fmt.Errorf("%s: '%s' is not a size in GiB (a plain number)", flag, v)
+	}
+	return nil
+}
+
+// addMount adds a normalised mount; a later spec for the same directory replaces the
+// earlier one (limactl rejects duplicates). It dies on a missing directory: Lima would
+// only fail the mount at boot, leaving a VM that starts and then has no such directory.
 func addMount(mounts []string, spec string) []string {
 	cwd, _ := os.Getwd()
 	m := normMount(spec, cwd, home())
@@ -263,12 +278,37 @@ func addMount(mounts []string, spec string) []string {
 	if !isDir(path) {
 		die("--mount: no such directory '%s'", spec)
 	}
-	for _, e := range mounts {
+	for i, e := range mounts {
 		if strings.TrimSuffix(e, ":w") == path {
+			mounts[i] = m
 			return mounts
 		}
 	}
 	return append(mounts, m)
+}
+
+// recordArgs is what `vm rebuild` replays: the arguments as given, but with the mounts
+// absolute — a rebuild runs from wherever you happen to be, not where the VM was made.
+func recordArgs(args []string, mountAt []int, cwd, homeDir string) []string {
+	rec := append([]string(nil), args...)
+	for _, i := range mountAt {
+		if m := normMount(rec[i], cwd, homeDir); m != "" {
+			if !strings.HasSuffix(m, ":w") {
+				m += ":ro"
+			}
+			rec[i] = m
+		}
+	}
+	return rec
+}
+
+// csvQuote: limactl's --mount is a pflag StringSlice, which reads each value as a CSV
+// line — unquoted, a comma in a path would make two mounts of it.
+func csvQuote(s string) string {
+	if !strings.ContainsAny(s, `,"`) {
+		return s
+	}
+	return `"` + strings.ReplaceAll(s, `"`, `""`) + `"`
 }
 
 // ---- paths and instances -----------------------------------------------------------
@@ -299,15 +339,30 @@ func vmStatuses() map[string]string {
 	return res
 }
 
-// guestRun runs a command in the guest over Lima's own ssh config — the route `vm ssh`
-// takes, and unlike `limactl shell` it does not try to cd into the host's cwd first.
-// A pty only when we have one ourselves, so piped output stays free of CRs.
+// sshArgs reaches a guest through Lima's ssh config (with ssh-over-vsock there may be no
+// TCP port to guess), but over a shared connection of our own. Lima's forwards the SSH
+// agent of whatever started the VM, which after an autostart at login is launchd's and
+// not this shell's 1Password agent. Ours is opened by the first vm command and stays
+// while the VM runs, so the agent socket that tmux panes and devcontainers in the guest
+// hold on to survives a detach.
+func sshArgs(name string, more ...string) []string {
+	ctl := filepath.Join(stateDir(), "ssh-"+name+".sock")
+	// A unix socket path ends at 104 bytes, and ssh binds under a name 17 longer.
+	if len(ctl) > 86 || os.MkdirAll(stateDir(), 0o700) != nil {
+		ctl = "none"
+	}
+	return append([]string{"-F", vmSSHConfig(name), "-o", "ControlMaster=auto", "-o", "ControlPersist=yes", "-o", "ControlPath=" + ctl}, more...)
+}
+
+// guestRun runs a command in the guest; unlike `limactl shell` it does not try to cd
+// into the host's cwd first. A pty only when we have one ourselves, so piped output
+// stays free of CRs.
 func guestRun(name, cmd string) error {
 	t := "-T"
 	if isTTY(os.Stdin) && isTTY(os.Stdout) {
 		t = "-t"
 	}
-	return run("ssh", "-F", vmSSHConfig(name), t, "-o", "LogLevel=ERROR", "lima-"+name, cmd)
+	return run("ssh", sshArgs(name, t, "-o", "LogLevel=ERROR", "lima-"+name, cmd)...)
 }
 
 // pickVMs expands "[name…|--all]" into the RUNNING instances among them, returning the
@@ -373,7 +428,7 @@ func vmMain(args []string) {
 	switch cmd {
 	case "new", "create":
 		name := needName("vm new <name> [options]")
-		vmNew(name, args[1:])
+		vmNew(name, args[1:], nil)
 	case "rebuild":
 		name := needName("vm rebuild <name> [-y] [extra 'vm new' options…]")
 		vmRebuild(name, args[1:])
@@ -453,14 +508,18 @@ func seedGitIdentity(store string) {
 	if email != "" {
 		b += "\temail = " + email + "\n"
 	}
-	if err := writeFileAtomic(ident, []byte(b), 0o644); err != nil {
-		warn("could not write %s: %v", ident, err)
+	if err := writeBelow(store, ".config/git/identity", []byte(b), 0o644); err != nil {
+		warn("git identity not seeded: %v", err)
 		return
 	}
 	fmt.Printf("    git identity: %s <%s> (from this machine)\n", name, email)
 }
 
-func vmNew(name string, args []string) {
+const opTokenRel = ".config/dotenv/op-service-account-token"
+
+// vmNew creates a VM. What we can refuse ourselves is refused before `replacing`, which
+// is where `vm rebuild` deletes the old one.
+func vmNew(name string, args []string, replacing func()) {
 	if strings.ContainsAny(name, "/ ") || strings.HasPrefix(name, ".") {
 		die("'%s' is not a usable VM name", name)
 	}
@@ -470,17 +529,18 @@ func vmNew(name string, args []string) {
 	}
 	features := o.features.canonical()
 
-	var mounts []string
-	for _, m := range o.mounts {
-		mounts = addMount(mounts, m)
-	}
 	// Mounts you always want: "<dir>[:ro]" per line, blank lines and # comments ignored.
+	// They come first, so a --mount of the same directory decides how it is mounted.
+	var mounts []string
 	if !o.noMounts {
 		if b, err := os.ReadFile(filepath.Join(configDir(), "vm-mounts")); err == nil {
 			for _, l := range lines(string(b)) {
 				mounts = addMount(mounts, l)
 			}
 		}
+	}
+	for _, m := range o.mounts {
+		mounts = addMount(mounts, m)
 	}
 
 	var store string
@@ -498,12 +558,12 @@ func vmNew(name string, args []string) {
 		}
 		_ = os.Chmod(store, 0o700)
 		mounts = addMount(mounts, store+":w")
-		seedGitIdentity(store)
 	}
 
 	// The service-account token for this box, fetched by the Mac's own (Touch ID) op and
 	// dropped where `secrets` in the guest reads it. It lives in 1Password and in the
 	// VM's store, and nowhere in between: not on argv, not in the record.
+	var opToken string
 	if o.opToken != "" {
 		if store == "" {
 			die("--op-token needs a login store to put the token in (not --logins none)")
@@ -511,12 +571,22 @@ func vmNew(name string, args []string) {
 		if !have("op") {
 			die("--op-token: no 1Password CLI on this machine (brew install --cask 1password-cli)")
 		}
-		tok, err := out("op", "read", o.opToken)
-		if err != nil || tok == "" {
+		if err := checkBelow(store, opTokenRel); err != nil {
+			die("--op-token: %v", err)
+		}
+		if opToken, err = out("op", "read", o.opToken); err != nil || opToken == "" {
 			die("--op-token: could not read %s", o.opToken)
 		}
-		f := filepath.Join(store, ".config/dotenv/op-service-account-token")
-		if err := writeFileAtomic(f, []byte(tok+"\n"), 0o600); err != nil {
+	}
+
+	if replacing != nil {
+		replacing()
+	}
+	if store != "" {
+		seedGitIdentity(store)
+	}
+	if opToken != "" {
+		if err := writeBelow(store, opTokenRel, []byte(opToken+"\n"), 0o600); err != nil {
 			die("--op-token: %v", err)
 		}
 	}
@@ -549,7 +619,7 @@ func vmNew(name string, args []string) {
 		la = append(la, "--set", ".ssh.forwardAgent = false")
 	}
 	for _, m := range mounts {
-		la = append(la, "--mount", m)
+		la = append(la, "--mount", csvQuote(m))
 	}
 	template := os.Getenv("VM_TEMPLATE")
 	if template == "" {
@@ -582,8 +652,10 @@ func vmNew(name string, args []string) {
 		die("limactl could not create '%s'", name)
 	}
 
-	// Kept verbatim for `vm rebuild`: one argument per line.
-	if err := writeFileAtomic(recordFile(name), []byte(strings.Join(args, "\n")+"\n"), 0o644); err != nil {
+	// Kept for `vm rebuild`: one argument per line.
+	cwd, _ := os.Getwd()
+	rec := recordArgs(args, o.mountAt, cwd, home())
+	if err := writeFileAtomic(recordFile(name), []byte(strings.Join(rec, "\n")+"\n"), 0o644); err != nil {
 		warn("could not record how '%s' was created — 'vm rebuild' will not know: %v", name, err)
 	}
 	if o.autostart {
@@ -591,10 +663,13 @@ func vmNew(name string, args []string) {
 			warn("could not enable autostart — try: vm autostart %s", name)
 		}
 	}
-	// Only an ssh session carries the forwarded agent, so signing is set up from here.
+	// Only an ssh session carries the forwarded agent, so signing is set up from here —
+	// in the mode this VM was made for: an agent that happens to be empty right now must
+	// not make a normal VM mint a key of its own.
 	fmt.Println()
-	if err := guestRun(name, `exec "$HOME/.local/bin/git-signing" setup`); err != nil {
-		warn("commit signing not set up — run 'git-signing setup' in the VM")
+	mode := map[bool]string{true: "--agent", false: "--local"}[o.agent == "on"]
+	if err := guestRun(name, `exec "$HOME/.local/bin/git-signing" setup `+mode); err != nil {
+		warn("commit signing not set up — run 'git-signing setup %s' in the VM", mode)
 	}
 	fmt.Printf("\n==> vm: '%s' ready — enter it with: vm shell %s\n", name, name)
 }
@@ -616,11 +691,20 @@ func vmRebuild(name string, extra []string) {
 			args = append(args, l)
 		}
 	}
+	// Records are written with absolute mounts; one from before that would now mean
+	// whatever directory the rebuild runs in.
+	if o, err := parseNew(args); err == nil {
+		for _, spec := range o.mounts {
+			if m := normMount(spec, "", home()); m != "" && !filepath.IsAbs(m) {
+				die("the record of '%s' has a relative mount (%s) — make it a full path in %s", name, spec, recordFile(name))
+			}
+		}
+	}
 	// Later options win in `vm new`, so extras override the recorded ones — and are
 	// recorded in turn, since new writes the record from what it was handed.
 	args = append(args, extra...)
 	if _, err := parseNew(args); err != nil {
-		die("%v", err) // before anything is deleted
+		die("%v", err) // before asking
 	}
 	fmt.Printf("==> vm: rebuild '%s' as: vm new %s %s\n", name, name, strings.Join(args, " "))
 	if !yes {
@@ -633,22 +717,40 @@ func vmRebuild(name string, extra []string) {
 			die("aborted")
 		}
 	}
-	if vmStatuses()[name] != "" {
-		_ = exec.Command("limactl", "autostart", "disable", name).Run() // `new` re-enables it if recorded
-		if err := run("limactl", "delete", "--force", name); err != nil {
+	vmNew(name, args, func() {
+		if vmStatuses()[name] != "" && run("limactl", "delete", "--force", name) != nil {
 			die("could not delete '%s'", name)
 		}
-	}
-	vmNew(name, args)
+	})
 }
 
 // vmResize: cpus/memory/disk are baked into the instance yaml, which Lima only lets you
 // edit while the instance is stopped. Disk can only GROW.
 func vmResize(name string, flags []string) {
+	const usage = "vm resize <name> [--cpus N] [--memory GiB] [--disk GiB]"
 	if len(flags) == 0 {
-		die("nothing to change (--cpus / --memory / --disk)")
+		die("nothing to change — %s", usage)
 	}
-	wasRunning := vmStatuses()[name] == "Running"
+	for i := 0; i < len(flags); i++ { // a typo must not cost a stop and a start
+		f, v, inline := strings.Cut(flags[i], "=")
+		if f != "--cpus" && f != "--memory" && f != "--disk" {
+			die("unknown option '%s' — %s", flags[i], usage)
+		}
+		if !inline {
+			if i++; i >= len(flags) {
+				die("%s needs a value", f)
+			}
+			v = flags[i]
+		}
+		if err := sizeErr(f, v); err != nil {
+			die("%v", err)
+		}
+	}
+	status := vmStatuses()[name]
+	if status == "" {
+		die("no such VM '%s' (vm ls)", name)
+	}
+	wasRunning := status == "Running"
 	if wasRunning {
 		fmt.Printf("==> vm: stopping '%s' to resize it\n", name)
 		if err := run("limactl", "stop", name); err != nil {
@@ -656,6 +758,11 @@ func vmResize(name string, flags []string) {
 		}
 	}
 	if err := run("limactl", append([]string{"edit", name, "--tty=false"}, flags...)...); err != nil {
+		if wasRunning {
+			warn("limactl would not apply that to '%s' — starting it again unchanged", name)
+			_ = run("limactl", "start", name)
+			os.Exit(1)
+		}
 		die("limactl would not apply that to '%s'", name)
 	}
 	if wasRunning {
@@ -674,12 +781,7 @@ func vmRemove(args []string) {
 			names = append(names, a)
 		}
 	}
-	// Before the delete, while the instance still exists: a login item pointing at a VM
-	// that is gone would fail at every login from then on.
-	for _, n := range names {
-		_ = exec.Command("limactl", "autostart", "disable", n).Run()
-		_ = exec.Command("limactl", "start-at-login", "--enabled=false", n).Run()
-	}
+	// limactl removes the VM's autostart entry itself, once the delete has succeeded.
 	if err := run("limactl", append([]string{"delete"}, args...)...); err != nil {
 		os.Exit(1)
 	}
@@ -692,14 +794,11 @@ func vmRemove(args []string) {
 	}
 }
 
-// vmSSH goes through Lima's per-instance ssh.config rather than guessing host/port:
-// with ssh-over-vsock there may be no forwarded TCP port to target at all.
 func vmSSH(name string, args []string) {
-	cfg := vmSSHConfig(name)
-	if !exists(cfg) {
+	if !exists(vmSSHConfig(name)) {
 		die("no ssh config for '%s' — is it running?", name)
 	}
-	sa := []string{"-F", cfg}
+	sa := sshArgs(name)
 	// -t has to precede the hostname to reach ssh at all. Needed for full-screen TUIs
 	// run as a one-shot command; not the default, because a tty mangles piped output.
 	for len(args) > 0 && (args[0] == "-t" || args[0] == "-T") {
@@ -708,8 +807,6 @@ func vmSSH(name string, args []string) {
 	execReplace(nil, "ssh", append(append(sa, "lima-"+name), args...)...)
 }
 
-// vmUpdate fans `dotenv-maint update` out over the running VMs. A VM that predates
-// that command gets a plain `chezmoi update`, which delivers it for next time.
 // vmAttach is the way back into a VM's terminal: start it if needed, then attach to its
 // tmux session — which restores the saved layout when tmux first starts after a boot.
 func vmAttach(name string) {
@@ -722,9 +819,11 @@ func vmAttach(name string) {
 			die("could not start '%s'", name)
 		}
 	}
-	execReplace(nil, "ssh", "-F", vmSSHConfig(name), "-t", "lima-"+name, "tmux new-session -A -s main")
+	execReplace(nil, "ssh", sshArgs(name, "-t", "lima-"+name, "tmux new-session -A -s main")...)
 }
 
+// vmUpdate fans `dotenv-maint update` out over the running VMs. A VM that predates
+// that command gets a plain `chezmoi update`, which delivers it for next time.
 func vmUpdate(args []string) {
 	if len(args) == 0 {
 		die("usage: vm update [name…|--all] [--system] [--clean]")

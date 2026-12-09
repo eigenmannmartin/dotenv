@@ -62,11 +62,12 @@ leaves the rest as warnings; it exits 1 while anything is left. In a VM the same
 is `dotenv-maint doctor [--fix]`.
 
 **Terminal state.** tmux in a VM saves its sessions, windows, panes, directories and
-scrollback every 15 minutes (`prefix`+`C-s` now) and restores them when tmux first
-starts after a boot — so `vm attach work` after a Mac reboot or `vm stop` brings the
-layout back. The saves live in the VM's login store on the Mac, so they also survive
-`vm rebuild`. Programs are relaunched, not resumed: editors, `k9s`, `lazygit`, `btop`,
-and `claude --continue`.
+scrollback every 15 minutes while you are attached, and whenever you detach
+(`prefix`+`C-s` now). It restores them when tmux first starts after a boot — so
+`vm attach work` after a Mac reboot or `vm stop` brings the layout back; `prefix`+`C-r`
+restores by hand. The saves live in the VM's login store on the Mac, so they also
+survive `vm rebuild`. Programs are relaunched, not resumed: editors, `k9s`, `lazygit`,
+`btop`, and `claude --continue`.
 
 **Proxy — browse through a VM's VPN.**
 
@@ -95,10 +96,13 @@ until rebuilt.
 
 ## Git signing and auth
 
-`vm new` runs `git-signing setup`, which picks the mode:
+`vm new` runs `git-signing setup` in the mode that fits the VM:
 
 - **Forwarded agent**: signs and pushes over SSH with your 1Password key; the approval
-  prompt appears on the Mac, no key enters the VM.
+  prompt appears on the Mac, no key enters the VM. `vm ssh` and `vm attach` share one
+  connection per VM, which forwards the agent of the shell that opened it and stays until
+  the VM stops. `vm shell` uses Lima's connection, which carries the agent of whatever
+  started the VM — after an autostart at login that is not 1Password's.
 - **Isolated VM**: signs with its own key (`~/.ssh/id_ed25519_vm`, kept in its store —
   add the `.pub` to GitHub once as a signing key) and pushes over HTTPS with its own
   `gh` token; `git@github.com:` remotes are rewritten.
@@ -112,14 +116,15 @@ a VM with the `docker` feature:
 
 ```sh
 vm new work --profile docker,ai --mount ~/code
-vm shell work
-cd ~/code/myrepo && dx npm test      # dx git commit …, dx git push, dx --rebuild
+cd ~/code/myrepo && vm shell work    # a mount keeps its Mac path, and you land in it
+dx npm test                          # dx git commit …, dx git push, dx --rebuild
 ```
 
 [`dx`](cli/dx.go) brings the repo's devcontainer up and execs into it. The container
 gets an SSH agent **socket**, never a key — the forwarded agent, or in an isolated VM a
 local agent holding that VM's key — and the VM's `gh` token for the one command.
-[`.devcontainer/setup.sh`](.devcontainer/setup.sh) runs the same `git-signing` inside.
+[`.devcontainer/setup.sh`](.devcontainer/setup.sh) wires signing and push inside with
+the VM's own `git-signing`, which `dx` mounts read-only.
 A forwarded socket changes per ssh session; `dx` says when the container's is stale
 (`dx --rebuild`). Run signing commands in the foreground: the 1Password prompt needs a
 click. For another repo, copy [`.devcontainer/`](.devcontainer) and swap the image.
@@ -151,7 +156,7 @@ changes, and no machine needs Go installed for that:
 - **On the Mac**, the same script runs inside a throwaway Lima VM (`dotenv-build`, no
   mounts) that cross-compiles for macOS and is deleted afterwards.
 
-Develop with `go test ./cli && sh cli/build.sh ~/.local/bin/dotenv-tools`.
+Develop with `go -C cli test ./... && sh cli/build.sh ~/.local/bin/dotenv-tools`.
 
 ## What goes where
 
@@ -167,8 +172,9 @@ that becomes ignored but does not delete it.
 
 ## Per-project prompt badge
 
-Folders under `~/code` get a colored badge at the start of the prompt so you
-always know which project you're in (e.g. `hsg` = green, `bechterew` = blue).
+Folders under `~/code` (in a VM also the Mac's mounted `~/code`, which keeps its Mac
+path; anywhere else with `DOTENV_CODE_ROOT`) get a colored badge at the start of the
+prompt so you always know which project you're in (e.g. `hsg` = green, `bechterew` = blue).
 Colors are pinned in `~/.zshrc` via `DOTENV_PROJECT_COLOR_MAP`; any other project
 gets a stable auto-assigned color from the Catppuccin palette. A `chpwd` hook
 exports `DOTENV_PROJECT` / `DOTENV_PROJECT_COLOR`, which the oh-my-posh segment
@@ -206,7 +212,7 @@ so a barebones container falls back to the original command:
 |---|---|
 | `M-f` | fzf **project switcher** — pick a `~/code` project; it becomes a tmux session (lights up the color bar) |
 | `M-s` | **ssh + port-forward launcher** — fzf over `~/.ssh/config` hosts + saved forwards (`~/.config/ssh-launch/targets`, a local file); opens in a named window. Type an unlisted host to ssh ad-hoc. Also runnable as `ssh-launch`. |
-| `prefix`+`g` / `cmd`+`g` | **lazygit** — stage hunks, rebase, stash (Catppuccin + delta; `cmd+g` is the kitty overlay) |
+| `prefix`+`g` | **lazygit** — stage hunks, rebase, stash (Catppuccin + delta) |
 | `prefix`+`Tab` | **extrakto** — fuzzy-grab any path / SHA / pod-name / URL off the screen |
 
 **Prompt** also gains a **transient prompt** (past lines collapse to a `❯`, red on failure), a **right-prompt** (`✓`/`✗` exit code, exec-time when >2s, clock), and a **kube-context guard** (`⎈ ctx:ns` — peach on a remote cluster, teal on local, hidden when none). **`ssh`** auto-uses `kitten ssh` inside kitty so terminfo/colors work on every remote.
@@ -260,8 +266,8 @@ into the login store so it survives a rebuild.
 
 ## tmux inside tmux
 
-Unavoidable here: a tmux on the Mac, `vm shell hsg`, and the VM's `.zshrc` starts its
-own tmux. Two servers, one `C-a`, and the outer one eats every keystroke.
+Unavoidable here: a tmux on the Mac, then `vm attach hsg` into the VM's own tmux. Two
+servers, one `C-a`, and the outer one eats every keystroke.
 
 | Key | Goes to |
 |---|---|
@@ -324,7 +330,7 @@ A [LazyVim](https://www.lazyvim.org/) config ships to `~/.config/nvim` (Catppucc
 Macchiato, to match the terminal). On the **first `nvim` launch** it bootstraps
 `lazy.nvim` and installs every plugin — give it a moment, then restart nvim.
 Verify with `:LazyHealth`. Language support — Go, Python, Docker, k8s-YAML (+ Helm
-schemas), Dart, and a DAP debugger — is enabled in
+schemas), and a DAP debugger — is enabled in
 [`lua/plugins/lang.lua`](home/dot_config/nvim/lua/plugins/lang.lua); Mason
 auto-installs the LSPs/linters/formatters on first launch. Your own overrides also
 live in `lua/plugins/` (e.g.

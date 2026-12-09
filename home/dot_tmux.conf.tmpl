@@ -87,13 +87,22 @@ set -g @catppuccin_status_right_separator ''
 set -g @catppuccin_status_connect_separator 'no'
 set -g @catppuccin_host_text ' #{host_short}'
 
-# State is saved every 15 min (prefix+C-s now, prefix+C-r restores by hand). In a VM it
-# is restored when tmux first starts after a boot, and dotenv-persist keeps the saves
-# on the Mac so they survive a rebuild. Programs are relaunched, not resumed.
+# State is saved every 15 min while a client is attached, and when one detaches
+# (prefix+C-s now, prefix+C-r restores by hand). In a VM it is restored when tmux first
+# starts after a boot — /dev/shm is empty then; the server that installs the plugins
+# during provisioning does not count — and dotenv-persist keeps the saves on the Mac so
+# they survive a rebuild. Programs are relaunched, not resumed.
 set -g @resurrect-dir '~/.local/share/tmux/resurrect'
 set -g @resurrect-capture-pane-contents 'on'
-set -g @resurrect-processes 'k9s lazygit btop "~claude->claude --continue"'
-set -g @continuum-restore '{{ if eq .chezmoi.os "linux" }}on{{ else }}off{{ end }}'
+set -g @resurrect-processes 'k9s lazygit btop "claude->claude --continue"'
+# A save made on detach has no client left to ask which session it was in.
+set -g @resurrect-hook-post-save-layout '~/.local/bin/tmux-save state'
+{{ if eq .chezmoi.os "linux" -}}
+if-shell '[ -z "$DOTENV_TMUX_PROVISION" ] && m=/dev/shm/tmux-restored-$(id -u) && [ ! -e "$m" ] && touch "$m"' \
+    "set -g @continuum-restore 'on'" "set -g @continuum-restore 'off'"
+{{ else -}}
+set -g @continuum-restore 'off'
+{{ end -}}
 set -g @continuum-save-interval '15'
 
 set -g @plugin 'tmux-plugins/tpm'
@@ -123,6 +132,10 @@ set -g status-right ''
 set -ag status-right '#{E:@catppuccin_status_host}'
 set -ag status-right "#[fg=#{@thm_crust},bg=#{@thm_blue}]  #[fg=#{@thm_fg},bg=#{@thm_surface_0}] #(command -v ipconfig >/dev/null 2>&1 && { ipconfig getifaddr en0 || ipconfig getifaddr en1; } 2>/dev/null || hostname -I 2>/dev/null | awk '{print $1}') #[default]"
 set -ag status-right '#{E:@catppuccin_status_session}'
+# continuum saves from a hook it puts in status-right while tpm runs, which the lines
+# above have just replaced — so put it back, and save on detach as well.
+set -ag status-right '#(~/.tmux/plugins/tmux-continuum/scripts/continuum_save.sh)'
+set-hook -g client-detached 'run-shell -b "~/.local/bin/tmux-save"'
 
 # catppuccin hard-sets current text fg to @thm_fg (unreadable on pastels), so we own the whole current-window format here, after plugin load
 set -gq @dotenv_project_color "#8aadf4"
@@ -158,5 +171,5 @@ bind '|' split-window -h -c "#{pane_current_path}"
 bind -n M-f display-popup -E -w 60% -h 60% -T ' projects ' "~/.local/bin/tmux-sessionizer"
 # M-s: ssh + port-forward launcher (fzf over ~/.ssh/config hosts + ~/.config/ssh-launch/targets); opens a named window
 bind -n M-s display-popup -E -w 60% -h 70% -T ' ssh + forward ' "~/.local/bin/ssh-launch"
-bind g display-popup -E -d "#{pane_current_path}" -w 90% -h 90% "lazygit"
+bind g if-shell 'command -v lazygit >/dev/null' { display-popup -E -d "#{pane_current_path}" -w 90% -h 90% "lazygit" } { display-message "lazygit is not installed here (it lives in the VMs)" }
 bind-key L swap-window -t -1

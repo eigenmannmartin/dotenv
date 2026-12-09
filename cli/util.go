@@ -66,14 +66,41 @@ func execReplace(env []string, name string, args ...string) {
 	if err != nil {
 		die("%s not found", name)
 	}
-	err = syscall.Exec(path, append([]string{name}, args...), append(os.Environ(), env...))
+	err = syscall.Exec(path, append([]string{name}, args...), mergeEnv(os.Environ(), env))
 	die("could not run %s: %v", name, err)
+}
+
+// mergeEnv is base with the names in extra replaced. execve passes a name given twice on
+// as it is, and a Go program such as op reads the first; ours has to win, as with exec.Cmd.
+func mergeEnv(base, extra []string) []string {
+	res := make([]string, 0, len(base)+len(extra))
+	for _, b := range base {
+		name, _, _ := strings.Cut(b, "=")
+		replaced := false
+		for _, e := range extra {
+			replaced = replaced || strings.HasPrefix(e, name+"=")
+		}
+		if !replaced {
+			res = append(res, b)
+		}
+	}
+	return append(res, extra...)
+}
+
+// selfPath is the real binary. On macOS os.Executable is the symlink we were started
+// through (vm), and that would read the tool name we put in front as a subcommand.
+func selfPath() (string, error) {
+	p, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(p)
 }
 
 // selfRun runs another of our own commands as a subprocess — for the places where one
 // tool uses another best-effort and must survive it failing.
 func selfRun(silent bool, name string, args ...string) error {
-	self, err := os.Executable()
+	self, err := selfPath()
 	if err != nil {
 		return err
 	}
@@ -85,7 +112,7 @@ func selfRun(silent bool, name string, args ...string) error {
 }
 
 func selfOut(name string, args ...string) (string, error) {
-	self, err := os.Executable()
+	self, err := selfPath()
 	if err != nil {
 		return "", err
 	}
@@ -157,16 +184,60 @@ func readFirstLine(p string) string {
 
 // writeFileAtomic writes next to the target and renames over it, so a reader never
 // sees half a file and a symlink at the target is replaced rather than written through.
+// The temp file is created exclusively, so a link planted under its name is not followed.
 func writeFileAtomic(p string, data []byte, mode os.FileMode) error {
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+	dir := filepath.Dir(p)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	tmp := p + ".new"
-	if err := os.WriteFile(tmp, data, mode); err != nil {
+	f, err := os.CreateTemp(dir, "."+filepath.Base(p)+".*")
+	if err != nil {
 		return err
 	}
-	if err := os.Chmod(tmp, mode); err != nil {
+	tmp := f.Name()
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Chmod(mode)
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp, p)
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
+	}
+	return err
+}
+
+// writeBelow is writeFileAtomic for a file under a directory someone else can write to
+// (a login store is mounted writable into its VMs): it refuses to reach the file
+// through a symlink, which could point anywhere on this machine.
+func writeBelow(root, rel string, data []byte, mode os.FileMode) error {
+	if err := checkBelow(root, rel); err != nil {
 		return err
 	}
-	return os.Rename(tmp, p)
+	return writeFileAtomic(filepath.Join(root, rel), data, mode)
+}
+
+// checkBelow is what writeBelow would refuse, without writing.
+func checkBelow(root, rel string) error {
+	cur := root
+	for _, part := range strings.Split(filepath.Dir(rel), string(filepath.Separator)) {
+		cur = filepath.Join(cur, part)
+		fi, err := os.Lstat(cur)
+		switch {
+		case err != nil:
+			return nil // not there yet, and neither is anything below it
+		case fi.Mode()&os.ModeSymlink != 0:
+			return fmt.Errorf("%s is a symlink — not writing through it", cur)
+		case !fi.IsDir():
+			return fmt.Errorf("%s is not a directory", cur)
+		}
+	}
+	if p := filepath.Join(root, rel); isDir(p) && !isSymlink(p) {
+		return fmt.Errorf("%s is a directory", p)
+	}
+	return nil
 }

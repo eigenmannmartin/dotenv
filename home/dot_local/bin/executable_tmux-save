@@ -1,0 +1,24 @@
+#!/bin/sh
+# The two places where tmux-resurrect's save needs help; ~/.tmux.conf wires up both.
+
+if [ "${1:-}" = state ]; then
+  # resurrect's post-save-layout hook ($2: the save it has just written). It asks an
+  # attached client which session it is in; a save made on detach finds none, and a
+  # restore would leave you in whichever session sorts last. Fill in the most recently
+  # used one, which is where the last client was.
+  s="$(tmux display-message -p '#{session_name}' 2>/dev/null)"
+  [ -f "${2:-}" ] && [ -n "$s" ] || exit 0
+  S="$s" awk -F'\t' -v OFS='\t' '$1 == "state" && $2 == "" { $2 = ENVIRON["S"] } { print }' "$2" >"$2.tmp" &&
+    mv "$2.tmp" "$2"
+  exit 0
+fi
+
+# The client-detached hook. One save at a time, and a second after any other: resurrect
+# names a save by the second, and writing the same one twice (two clients leaving at
+# once) makes it delete the file `last` points at.
+lock="${TMUX%%,*}.saving"
+find "$lock" -maxdepth 0 -mmin +2 -exec rmdir {} + 2>/dev/null # left by a save that was killed
+mkdir "$lock" 2>/dev/null || exit 0
+trap 'rmdir "$lock"' EXIT
+sleep 1
+tmux has-session 2>/dev/null && "$HOME/.tmux/plugins/tmux-resurrect/scripts/save.sh" quiet

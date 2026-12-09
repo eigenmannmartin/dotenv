@@ -41,6 +41,16 @@ var retiredPersistPaths = []string{".claude/.credentials.json", ".claude.json", 
 
 func persistListFile() string { return filepath.Join(configDir(), "persist-paths") }
 
+// materialiseList writes the defaults out as the list, once: a change to one path would
+// otherwise drop or keep all the others.
+func materialiseList() {
+	if exists(persistListFile()) {
+		return
+	}
+	head := "# Files kept in the login store by dotenv-persist, relative to $HOME.\n# A trailing / means link the whole directory.\n"
+	_ = writeFileAtomic(persistListFile(), []byte(head+strings.Join(defaultPersistPaths, "\n")+"\n"), 0o644)
+}
+
 func persistPaths() []string {
 	if b, err := os.ReadFile(persistListFile()); err == nil {
 		return lines(string(b))
@@ -55,6 +65,16 @@ func safeRel(rel string) bool {
 func linksTo(link, target string) bool {
 	t, err := os.Readlink(link)
 	return err == nil && t == target
+}
+
+// samePlace: a directory above is itself kept (`add DIR/`), so src and dst are one file.
+func samePlace(src, dst string) bool {
+	a, err := filepath.EvalSymlinks(filepath.Dir(src))
+	if err != nil {
+		return false
+	}
+	b, err := filepath.EvalSymlinks(filepath.Dir(dst))
+	return err == nil && a == b
 }
 
 func mtime(p string) time.Time {
@@ -91,6 +111,9 @@ func linkOne(homeDir, store, entry string) {
 	}
 	_ = os.MkdirAll(filepath.Dir(dst), 0o755)
 	_ = os.MkdirAll(filepath.Dir(src), 0o755)
+	if samePlace(src, dst) { // linking would make the stored file a symlink to itself
+		return
+	}
 
 	if _, err := os.Lstat(src); err == nil && !isSymlink(src) {
 		var err error
@@ -245,12 +268,12 @@ func persistMain(args []string) {
 		fmt.Printf("%-46s %s\n", "PATH", "STATE")
 		for _, p := range persistPaths() {
 			rel := strings.TrimSuffix(p, "/")
-			src := filepath.Join(h, rel)
+			src, dst := filepath.Join(h, rel), filepath.Join(store, rel)
 			state := "absent"
 			switch {
-			case linksTo(src, filepath.Join(store, rel)) && exists(src):
+			case (linksTo(src, dst) || samePlace(src, dst)) && exists(src):
 				state = "kept"
-			case linksTo(src, filepath.Join(store, rel)):
+			case linksTo(src, dst) || samePlace(src, dst):
 				state = "kept (not created yet)"
 			case exists(src):
 				state = "LOCAL — run: dotenv-persist"
@@ -261,11 +284,7 @@ func persistMain(args []string) {
 	case "add":
 		arg("add <path relative to $HOME>")
 		entry := args[1]
-		if !exists(persistListFile()) {
-			// Materialise the defaults first, or adding one path would drop the rest.
-			head := "# Files kept in the login store by dotenv-persist, relative to $HOME.\n# A trailing / means link the whole directory.\n"
-			_ = writeFileAtomic(persistListFile(), []byte(head+strings.Join(defaultPersistPaths, "\n")+"\n"), 0o644)
-		}
+		materialiseList()
 		found := false
 		for _, p := range persistPaths() {
 			found = found || p == entry
@@ -297,6 +316,9 @@ func persistMain(args []string) {
 			fmt.Printf("==> moved %s out of the store and back into $HOME\n", rel)
 		} else {
 			fmt.Printf("==> removed the %s link (the store had nothing behind it)\n", rel)
+		}
+		if contains(defaultPersistPaths, rel) {
+			materialiseList() // or the next link would put a default path straight back
 		}
 		removeFromList(rel)
 

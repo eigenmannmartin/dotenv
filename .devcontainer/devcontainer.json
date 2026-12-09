@@ -1,5 +1,5 @@
 // Devcontainer for this repo, and the template to copy into others: keep the mounts,
-// containerEnv and setup.sh wiring; swap the image, features and toolchain setup.
+// containerEnv, remoteEnv and setup.sh wiring; swap the image, features and toolchain setup.
 // Run it from a VM with the docker feature:  dx <cmd>   (see cli/dx.go)
 {
   "name": "dotenv",
@@ -9,15 +9,23 @@
     "ghcr.io/devcontainers/features/github-cli:1": {}
   },
 
-  // An SSH agent socket, never a key. `dx` sets DEVCONTAINER_SSH_SOCK to the VM's
-  // forwarded agent, or to a local agent holding an isolated VM's own key.
+  // All of these are set by `dx`. An SSH agent socket, never a key: the VM's forwarded
+  // agent, or a local agent holding an isolated VM's own key. And the VM's dotenv-tools,
+  // which is the git-signing that setup.sh runs. (Without dx the defaults apply: the
+  // Docker Desktop / OrbStack host agent, and no tool.)
   "mounts": [
-    "source=${localEnv:DEVCONTAINER_SSH_SOCK:/run/host-services/ssh-auth.sock},target=/ssh-agent,type=bind"
+    "source=${localEnv:DEVCONTAINER_SSH_SOCK:/run/host-services/ssh-auth.sock},target=/ssh-agent,type=bind",
+    "source=${localEnv:DEVCONTAINER_DOTENV_TOOLS:/dev/null},target=/usr/local/bin/dotenv-tools,type=bind,readonly"
   ],
   "containerEnv": {
     "SSH_AUTH_SOCK": "/ssh-agent",
-    // ssh | https: how the VM reaches GitHub, so the container does the same (set by dx).
-    "DOTENV_GIT_AUTH": "${localEnv:DEVCONTAINER_GIT_AUTH:ssh}"
+    // ssh | https: how the VM reaches GitHub, and which agent key it signs with.
+    "DOTENV_GIT_AUTH": "${localEnv:DEVCONTAINER_GIT_AUTH:ssh}",
+    "DOTENV_SIGNING_KEY": "${localEnv:DEVCONTAINER_SIGNING_KEY}"
+  },
+  // The VM's gh token, per command and never stored in the container.
+  "remoteEnv": {
+    "GH_TOKEN": "${localEnv:DEVCONTAINER_GH_TOKEN}"
   },
 
   "postCreateCommand": "bash .devcontainer/setup.sh",

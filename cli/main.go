@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-var version = "dev" // set by the release build
+var version = "dev" // set by build.sh
 
 var tools = map[string]func([]string){
 	"vm":             vmMain,

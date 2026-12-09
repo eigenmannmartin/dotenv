@@ -103,8 +103,27 @@ func installOp() {
 	fmt.Printf("==> secrets: %s installed\n", v)
 }
 
-// needOp makes sure op exists and hands it the service-account token — in OUR
-// environment only, from where it reaches op and nothing in your shell.
+// opEnv is the service-account token, for op alone: not in our own environment, so
+// gh, atuin and whatever `secrets run` starts do not inherit it.
+var opEnv []string
+
+func opOut(args ...string) (string, error) {
+	c := exec.Command("op", args...)
+	c.Env = append(os.Environ(), opEnv...)
+	b, err := c.Output()
+	return strings.TrimSpace(string(b)), err
+}
+
+// opRun is `op run` around a command, which must not see op's own token either.
+func opRun(cmd ...string) {
+	a := []string{"run", "--env-file=" + refsFile(), "--"}
+	if len(opEnv) > 0 {
+		a = append(a, "env", "-u", "OP_SERVICE_ACCOUNT_TOKEN")
+	}
+	execReplace(opEnv, "op", append(a, cmd...)...)
+}
+
+// needOp makes sure op exists and finds the service-account token for it.
 func needOp() {
 	if !have("op") {
 		fmt.Println("==> secrets: op missing — installing")
@@ -123,14 +142,14 @@ func needOp() {
 		return
 	}
 	if tok := strings.Join(strings.Fields(string(b)), ""); tok != "" {
-		os.Setenv("OP_SERVICE_ACCOUNT_TOKEN", tok)
+		opEnv = []string{"OP_SERVICE_ACCOUNT_TOKEN=" + tok}
 	} else {
 		warn("%s is empty — falling back to interactive op auth", opTokenFile())
 	}
 }
 
 // tryRead resolves a ref, treating "not in your vault" as a soft miss.
-func tryRead(ref string) string { v, _ := out("op", "read", ref); return v }
+func tryRead(ref string) string { v, _ := opOut("read", ref); return v }
 
 func loginAtuin(refs []secretRef) {
 	if !have("atuin") {
@@ -232,18 +251,18 @@ func secretsMain(args []string) {
 		_ = selfRun(true, "dotenv-persist", "link")
 		fmt.Printf("==> secrets: token saved to %s\n", opTokenFile())
 		needOp()
-		if run("op", "whoami") != nil {
+		if runEnv(opEnv, "op", "whoami") != nil {
 			die("saved, but 1Password rejected it — check the token and run 'secrets token' again")
 		}
 
 	case "check":
 		needOp()
-		if os.Getenv("OP_SERVICE_ACCOUNT_TOKEN") != "" {
+		if len(opEnv) > 0 || os.Getenv("OP_SERVICE_ACCOUNT_TOKEN") != "" {
 			fmt.Println("auth:  service account token")
 		} else {
 			fmt.Printf("auth:  user account (op will prompt; 'secrets token' avoids that)\n")
 		}
-		if run("op", "whoami") != nil {
+		if runEnv(opEnv, "op", "whoami") != nil {
 			die("op is not authenticated")
 		}
 		if b, err := os.ReadFile(refsFile()); err == nil {
@@ -266,7 +285,7 @@ func secretsMain(args []string) {
 		if ref == "" {
 			die("no ref named '%s' in %s", args[1], refsFile())
 		}
-		execReplace(nil, "op", "read", ref)
+		execReplace(opEnv, "op", "read", ref)
 
 	case "run":
 		needOp()
@@ -278,7 +297,7 @@ func secretsMain(args []string) {
 		if len(cmd) == 0 {
 			die("usage: secrets run -- <command> [args…]")
 		}
-		execReplace(nil, "op", append([]string{"run", "--env-file=" + refsFile(), "--"}, cmd...)...)
+		opRun(cmd...)
 
 	case "shell":
 		needOp()
@@ -288,7 +307,7 @@ func secretsMain(args []string) {
 			sh = "/bin/sh"
 		}
 		fmt.Printf("==> secrets: subshell with %d refs exported (exit to drop them)\n", len(refs))
-		execReplace(nil, "op", "run", "--env-file="+refsFile(), "--", sh)
+		opRun(sh)
 
 	case "export":
 		// For `eval "$(secrets export)"`. Values land in your interactive environment
@@ -296,7 +315,7 @@ func secretsMain(args []string) {
 		needOp()
 		warn("values will stay in this shell's environment; prefer 'secrets run'")
 		for _, r := range needRefs() {
-			v, err := out("op", "read", r.ref)
+			v, err := opOut("read", r.ref)
 			if err != nil {
 				die("could not read %s", r.ref)
 			}

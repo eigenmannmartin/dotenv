@@ -7,6 +7,5 @@ return {
   { import = "lazyvim.plugins.extras.lang.docker" }, -- dockerfile-ls, hadolint
   { import = "lazyvim.plugins.extras.lang.yaml" }, -- yaml-ls + SchemaStore (k8s schemas)
   { import = "lazyvim.plugins.extras.lang.helm" }, -- helm_ls
-  { import = "lazyvim.plugins.extras.lang.dart" }, -- dartls + dart_format
   { import = "lazyvim.plugins.extras.dap.core" }, -- nvim-dap + dap-ui (debugger)
 }

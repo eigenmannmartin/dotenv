@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 )
 
 const signingUsage = `git-signing — SSH commit signing and git auth for this box.
@@ -61,11 +62,18 @@ func agentKeys() []string {
 	return res
 }
 
-// pickKey chooses the agent key whose line matches pat (case-insensitive), or the only
-// key there is. ok is false when several keys are offered and none matches.
+// pickKey chooses the agent key whose name contains pat (case-insensitive) or which pat
+// is (its blob, or a pasted "type blob [name]"), or the only key there is. ok is false
+// when several keys are offered and none matches.
 func pickKey(keys []string, pat string) (string, bool) {
+	pf := strings.Fields(pat)
 	for _, k := range keys {
-		if strings.Contains(strings.ToLower(k), strings.ToLower(pat)) {
+		f := strings.Fields(k)
+		if len(f) < 2 {
+			continue
+		}
+		if f[1] == pat || (len(pf) >= 2 && pf[0] == f[0] && pf[1] == f[1]) ||
+			strings.Contains(strings.ToLower(strings.Join(f[2:], " ")), strings.ToLower(pat)) {
 			return k, true
 		}
 	}
@@ -133,7 +141,20 @@ func setupLocal() {
 	// Link the login store FIRST. A rebuilt VM whose store already holds this box's key
 	// must find it here — generating before linking would mint a second key and then
 	// promote it over the one GitHub already trusts, because it is the newer file.
-	_ = selfRun(true, "dotenv-persist", "link")
+	if err := selfRun(true, "dotenv-persist", "link"); err != nil && !exists(key) {
+		die("the login store is not available, and it may already hold this box's key — not making a second one (dotenv-persist status)")
+	}
+	// link also exits 0 when another pass holds its lock, having linked nothing.
+	if store := readFirstLine(filepath.Join(configDir(), "persist-dir")); store != "" && contains(persistPaths(), ".ssh/id_ed25519_vm") {
+		kept := filepath.Join(store, ".ssh/id_ed25519_vm")
+		for i := 0; i < 20 && !exists(key) && exists(kept); i++ {
+			time.Sleep(250 * time.Millisecond)
+			_ = selfRun(true, "dotenv-persist", "link")
+		}
+		if !exists(key) && exists(kept) {
+			die("the login store holds this box's key, but it is not linked here (another dotenv-persist running?) — run 'dotenv-persist', then try again")
+		}
+	}
 	if !exists(key) {
 		// exists() follows links, so this is also the "dotenv-persist left a link to a
 		// key that does not exist yet" case; ssh-keygen must not write through that.
@@ -176,8 +197,10 @@ func setupLocal() {
     For 'Verified' on GitHub, add it there once as a SIGNING key:
       gh ssh-key add %s.pub --type signing --title "%s"
     (or github.com > Settings > SSH and GPG keys > New SSH key > Key type: Signing Key).
-    It is kept in this VM's login store, so a rebuild reuses it.
 `, pub, key, host)
+	if readFirstLine(filepath.Join(configDir(), "persist-dir")) != "" {
+		fmt.Println("    It is kept in this VM's login store, so a rebuild reuses it.")
+	}
 }
 
 // ---- auth ----------------------------------------------------------------------------
@@ -206,7 +229,11 @@ func doAuth(mode string) {
 		// DOTENV_GIT_AUTH is how a devcontainer is told what the box around it uses; it
 		// has an agent socket either way, so the agent test alone would always say ssh.
 		mode = os.Getenv("DOTENV_GIT_AUTH")
-		if mode != "ssh" && mode != "https" {
+		switch {
+		case mode == "ssh" || mode == "https":
+		case gitGet("user.signingkey") != "":
+			mode = authMode() // set up already: an agent that is empty right now changes nothing
+		default:
 			mode = map[bool]string{true: "ssh", false: "https"}[len(agentKeys()) > 0]
 		}
 	}

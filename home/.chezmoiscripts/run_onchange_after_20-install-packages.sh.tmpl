@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# dotenv: install runtime packages on `chezmoi apply`; idempotent, self-gating in containers.
+# dotenv: install runtime packages on `chezmoi apply`; idempotent.
 #
 # Split into feature groups so a throwaway VM is not made to wait for a toolchain it
 # will never use. Pick them per machine with DOTENV_FEATURES (see .chezmoidata.toml);
@@ -187,6 +187,11 @@ if have apt-get; then
   # fd: apt package fd-find ships binary fdfind — zshrc aliases fd=fdfind.
   have fd || have fdfind || apt_install fd-find 2>/dev/null \
     || echo "WARN: fd-find not in apt — see https://github.com/sharkdp/fd"
+  # bat: older Debian/Ubuntu ship it as batcat. zshrc aliases that, but a `sh -c` (the
+  # k9s plugins) sees no alias.
+  if ! have bat && have batcat; then
+    mkdir -p "$HOME/.local/bin" && ln -sf "$(command -v batcat)" "$HOME/.local/bin/bat"
+  fi
 else
   echo "WARN: apt-get not found; this installer targets Debian/Ubuntu."
 fi
@@ -248,6 +253,13 @@ gh_release_install wagoodman/dive dive 'dive_%V_linux_%G.tar.gz'
 {{ if $k8s }}
 mkdir -p "$HOME/.local/bin"
 gh_release_install derailed/k9s k9s 'k9s_Linux_%G.tar.gz'
+# The k9s log and YAML plugins (plugins.yaml) and the config patch below use these two.
+gh_release_install stern/stern stern 'stern_%V_linux_%G.tar.gz'
+if ! have yq; then
+  echo "==> installing yq"
+  curl -fLso "$HOME/.local/bin/yq" "https://github.com/mikefarah/yq/releases/latest/download/yq_linux_${_garch}" \
+    && chmod +x "$HOME/.local/bin/yq" || { rm -f "$HOME/.local/bin/yq"; echo "WARN: yq download failed"; }
+fi
 # sofka — k9s reimagined in Rust: generic CRD pipeline, Flux/Argo actions built in,
 # `X` incident view. Kept alongside k9s rather than replacing it.
 gh_release_install nklmilojevic/sofka sofka 'sofka-v%V-%R-unknown-linux-gnu.tar.gz'

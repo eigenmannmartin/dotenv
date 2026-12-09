@@ -110,6 +110,125 @@ func TestNormMount(t *testing.T) {
 	}
 }
 
+func TestRecordArgsMakesMountsAbsolute(t *testing.T) {
+	args := []string{"--profile", "ai", "--mount", ".", "-m", "~/notes:ro", "--repo", "--mount", "--mount", "/abs:w"}
+	o := mustParse(t, args...)
+	got := recordArgs(args, o.mountAt, "/cwd/proj", "/h")
+	want := []string{"--profile", "ai", "--mount", "/cwd/proj:w", "-m", "/h/notes:ro", "--repo", "--mount", "--mount", "/abs:w"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("recordArgs = %q, want %q", got, want)
+	}
+	if args[3] != "." {
+		t.Error("recordArgs changed its input")
+	}
+	// What is recorded must read back as the same mounts.
+	if back := mustParse(t, got...); !reflect.DeepEqual(back.mounts, []string{"/cwd/proj:w", "/h/notes:ro", "/abs:w"}) {
+		t.Errorf("recorded mounts read back as %q", back.mounts)
+	}
+}
+
+func TestAddMountLaterWins(t *testing.T) {
+	d := t.TempDir()
+	m := addMount(nil, d)
+	m = addMount(m, d+":ro")
+	if !reflect.DeepEqual(m, []string{d}) {
+		t.Errorf("read-only after writable = %q, want it read-only", m)
+	}
+	if m = addMount(m, d+":w"); !reflect.DeepEqual(m, []string{d + ":w"}) {
+		t.Errorf("writable after read-only = %q", m)
+	}
+}
+
+func TestCSVQuote(t *testing.T) {
+	cases := map[string]string{
+		"/h/code:w":       "/h/code:w",
+		"/h/a,b:w":        `"/h/a,b:w"`,
+		`/h/say "hi"`:     `"/h/say ""hi"""`,
+		"/h/with space:w": "/h/with space:w",
+	}
+	for in, want := range cases {
+		if got := csvQuote(in); got != want {
+			t.Errorf("csvQuote(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// A VM can write to its login store, so whatever it plants there must not steer a
+// write of ours to somewhere else on the host.
+func TestStoreWritesDoNotFollowLinks(t *testing.T) {
+	store, victim := t.TempDir(), filepath.Join(t.TempDir(), "victim")
+	if err := os.WriteFile(victim, []byte("mine"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The old predictable temp name and the target itself, both pointing at the victim.
+	_ = os.MkdirAll(filepath.Join(store, ".config/git"), 0o755)
+	_ = os.Symlink(victim, filepath.Join(store, ".config/git/identity.new"))
+	_ = os.Symlink(victim, filepath.Join(store, ".config/git/identity"))
+	if err := writeBelow(store, ".config/git/identity", []byte("id"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(victim); string(b) != "mine" {
+		t.Errorf("victim was overwritten: %q", b)
+	}
+	if isSymlink(filepath.Join(store, ".config/git/identity")) {
+		t.Error("the link at the target was kept, not replaced")
+	}
+	left, _ := filepath.Glob(filepath.Join(store, ".config/git/.identity.*"))
+	if len(left) != 0 {
+		t.Errorf("temp files left behind: %v", left)
+	}
+
+	// A linked directory on the way is refused.
+	outside := t.TempDir()
+	_ = os.Symlink(outside, filepath.Join(store, ".config/dotenv"))
+	if err := writeBelow(store, ".config/dotenv/op-service-account-token", []byte("tok"), 0o600); err == nil {
+		t.Error("wrote through a symlinked directory")
+	}
+	if exists(filepath.Join(outside, "op-service-account-token")) {
+		t.Error("token landed outside the store")
+	}
+
+	// What a write would refuse is known without writing: `vm rebuild` asks before it deletes.
+	fresh := t.TempDir()
+	if err := checkBelow(fresh, opTokenRel); err != nil {
+		t.Errorf("an empty store refused: %v", err)
+	}
+	if exists(filepath.Join(fresh, ".config")) {
+		t.Error("checkBelow created something")
+	}
+	if err := checkBelow(store, opTokenRel); err == nil {
+		t.Error("checkBelow missed the symlinked directory")
+	}
+	_ = os.WriteFile(filepath.Join(fresh, ".config"), nil, 0o644)
+	if err := checkBelow(fresh, opTokenRel); err == nil {
+		t.Error("checkBelow missed a file where a directory has to be")
+	}
+	dir := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(dir, opTokenRel), 0o755)
+	if err := checkBelow(dir, opTokenRel); err == nil {
+		t.Error("checkBelow missed a directory at the file's place")
+	}
+}
+
+func TestSizeErr(t *testing.T) {
+	for _, ok := range [][2]string{{"--cpus", "4"}, {"--memory", "8"}, {"--memory", "7.5"}, {"--disk", "100"}} {
+		if err := sizeErr(ok[0], ok[1]); err != nil {
+			t.Errorf("%s %s: %v", ok[0], ok[1], err)
+		}
+	}
+	for _, bad := range [][2]string{{"--cpus", "0"}, {"--cpus", "2.5"}, {"--cpus", "abc"}, {"--memory", "8G"}, {"--disk", "50GiB"}, {"--disk", "-1"}, {"--memory", "NaN"}, {"--memory", "Inf"}, {"--disk", ""}} {
+		if sizeErr(bad[0], bad[1]) == nil {
+			t.Errorf("%s %q was accepted", bad[0], bad[1])
+		}
+	}
+	if _, err := parseNew([]string{"--memory", "8G"}); err == nil {
+		t.Error("vm new --memory 8G was accepted")
+	}
+	if o := mustParse(t, "--cpus", "6", "--disk", "80"); o.cpus != "6" || o.disk != "80" {
+		t.Errorf("sizes not kept: %+v", o)
+	}
+}
+
 func TestParseRefs(t *testing.T) {
 	got := parseRefs("# comment\nGH_TOKEN=op://Private/GitHub/token\n\n#X=op://a/b/c\nBAD=plain\nA_1=op://v/i with space/f\n")
 	want := []secretRef{{"GH_TOKEN", "op://Private/GitHub/token"}, {"A_1", "op://v/i with space/f"}}
@@ -128,6 +247,20 @@ func TestPickKey(t *testing.T) {
 	}
 	if k, ok := pickKey(keys[:1], "nomatch"); !ok || !strings.Contains(k, "AAAA1") {
 		t.Fatal("a lone key should be taken as it is")
+	}
+	// The name is what is matched, not the key type or blob …
+	if _, ok := pickKey(keys, "ed25519"); ok {
+		t.Fatal("a pattern must not match the key type")
+	}
+	// … except a whole blob, which is how dx names the VM's key to a container, or a
+	// pasted public key.
+	for _, pat := range []string{"AAAA1", "ssh-ed25519 AAAA1", "ssh-ed25519 AAAA1 whatever"} {
+		if k, ok := pickKey(keys, pat); !ok || !strings.Contains(k, "other") {
+			t.Fatalf("key %q as the pattern: %q %v", pat, k, ok)
+		}
+	}
+	if _, ok := pickKey(keys, "ssh-rsa AAAA1"); ok {
+		t.Fatal("a public key of another type must not match")
 	}
 }
 
@@ -229,6 +362,45 @@ func TestLinkOneDanglingAndUnsafe(t *testing.T) {
 	linkOne(h, s, "../escape")
 	if _, err := os.Lstat(filepath.Join(h, "../escape")); err == nil {
 		t.Fatal("unsafe path was linked")
+	}
+}
+
+// `dotenv-persist add .config/gh/` links the directory; the file listed inside it is
+// then already in the store, and linking it again would make it a link to itself.
+func TestLinkOneInsideAKeptDirectory(t *testing.T) {
+	h, store := t.TempDir(), t.TempDir()
+	_ = os.MkdirAll(filepath.Join(h, ".config"), 0o755)
+	_ = os.MkdirAll(filepath.Join(store, ".config/gh"), 0o755)
+	_ = os.WriteFile(filepath.Join(store, ".config/gh/hosts.yml"), []byte("token"), 0o600)
+	linkOne(h, store, ".config/gh/")
+	for _, rel := range []string{".config/gh/hosts.yml", ".config/gh/not-there-yet"} {
+		linkOne(h, store, rel)
+		if isSymlink(filepath.Join(store, rel)) {
+			t.Errorf("%s in the store became a symlink", rel)
+		}
+	}
+	if b, err := os.ReadFile(filepath.Join(h, ".config/gh/hosts.yml")); err != nil || string(b) != "token" {
+		t.Errorf("hosts.yml no longer readable through the kept directory: %q %v", b, err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(store, ".config/gh/*.dotenv-bak")); len(left) != 0 {
+		t.Errorf("backup files made: %v", left)
+	}
+}
+
+func TestMergeEnv(t *testing.T) {
+	got := mergeEnv([]string{"A=1", "TOK=", "B=2", "TOKEN=keep"}, []string{"TOK=new"})
+	if want := []string{"A=1", "B=2", "TOKEN=keep", "TOK=new"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("mergeEnv = %q, want %q", got, want)
+	}
+	if got := mergeEnv([]string{"A=1"}, nil); !reflect.DeepEqual(got, []string{"A=1"}) {
+		t.Errorf("mergeEnv without extras = %q", got)
+	}
+}
+
+func TestDiskUse(t *testing.T) {
+	pct, free, ok := diskUse(t.TempDir())
+	if !ok || pct < 0 || pct > 100 || free < 0 {
+		t.Errorf("diskUse = %d%% %.1f GiB %v", pct, free, ok)
 	}
 }
 

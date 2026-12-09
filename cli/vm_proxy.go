@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"html"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -142,7 +143,8 @@ func proxyStart(name string, args []string, ensure bool) {
 
 	if foreground {
 		fmt.Printf("==> vm: SOCKS5 proxy for '%s' on 127.0.0.1:%s (Ctrl-C to stop)\n", name, port)
-		execReplace(nil, "ssh", append(append([]string{"-F", cfg}, sshKeepalive...), forward...)...)
+		// Not over a shared connection: that would keep the forward after Ctrl-C.
+		execReplace(nil, "ssh", append(append([]string{"-F", cfg, "-o", "ControlPath=none"}, sshKeepalive...), forward...)...)
 	}
 	if _, ok := proxyAlive(name); ok {
 		cur := readFirstLine(proxyPortFile(name))
@@ -243,16 +245,16 @@ func proxyAgentXML(self, name, port, limaHome, logFile string) string {
 `)
 	fmt.Fprintf(&b, "  <key>Label</key><string>%s</string>\n  <key>ProgramArguments</key><array>\n", proxyAgentLabel(name))
 	for _, a := range args {
-		fmt.Fprintf(&b, "    <string>%s</string>\n", a)
+		fmt.Fprintf(&b, "    <string>%s</string>\n", html.EscapeString(a))
 	}
 	// launchd starts jobs with a bare PATH — no Homebrew — and we need limactl.
 	b.WriteString("  </array>\n  <key>EnvironmentVariables</key><dict>\n" +
 		"    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>\n")
 	if limaHome != "" {
-		fmt.Fprintf(&b, "    <key>LIMA_HOME</key><string>%s</string>\n", limaHome)
+		fmt.Fprintf(&b, "    <key>LIMA_HOME</key><string>%s</string>\n", html.EscapeString(limaHome))
 	}
 	fmt.Fprintf(&b, "  </dict>\n  <key>RunAtLoad</key><true/>\n  <key>StartInterval</key><integer>60</integer>\n"+
-		"  <key>StandardErrorPath</key><string>%s</string>\n</dict></plist>\n", logFile)
+		"  <key>StandardErrorPath</key><string>%s</string>\n</dict></plist>\n", html.EscapeString(logFile))
 	return b.String()
 }
 
@@ -284,7 +286,7 @@ func proxyAutostart(args []string) {
 	if vmStatuses()[name] == "" {
 		die("no such VM '%s' (vm ls)", name)
 	}
-	self, err := os.Executable()
+	self, err := selfPath()
 	if err != nil {
 		die("%v", err)
 	}

@@ -4,6 +4,12 @@ _op_sock="$HOME/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"
 [ -S "$_op_sock" ] && export SSH_AUTH_SOCK="$_op_sock"
 unset _op_sock
 autoload -Uz compinit && compinit -i
+# kitten ssh pushes kitty terminfo to remotes (fixes "unknown terminal xterm-kitty"), but only in a bare
+# kitty shell. NOT inside tmux: the ssh kitten can't complete its handshake through tmux, so it dumps the
+# KITTY_DATA blob / leaks escape codes into other panes. KITTY_WINDOW_ID is inherited into tmux, so also guard on $TMUX.
+if command -v kitten >/dev/null 2>&1 && [[ -n "$KITTY_WINDOW_ID" && -z "$TMUX" ]]; then
+  alias ssh='kitten ssh'
+fi
 if [[ -z "$TMUX" && -o interactive && -t 1 && "${TMUX_AUTOSTART:-0}" == "1" ]] && command -v tmux >/dev/null; then
   tmux new-session -A -s main
 fi
@@ -29,9 +35,13 @@ typeset -gA DOTENV_PROJECT_COLOR_MAP=(
 typeset -ga DOTENV_PROJECT_PALETTE=(
   '#ed8796' '#f5a97f' '#eed49f' '#a6da95' '#8bd5ca' '#7dc4e4' '#8aadf4' '#c6a0f6' '#f5bde6' '#f0c6c6'
 )
+# A --mount keeps its Mac path, so in a VM the Mac's ~/code is /Users/<you>/code.
+if [[ -z "$DOTENV_CODE_ROOT" && ! -d "$HOME/code" ]]; then
+  for _d in /Users/*/code(N/); do export DOTENV_CODE_ROOT="$_d"; break; done; unset _d
+fi
 _dotenv_project_badge() {
-  # Override with DOTENV_CODE_ROOT where projects don't live in ~/code (e.g. a VM
-  # that clones somewhere else) — otherwise the badge silently never fires.
+  # Override with DOTENV_CODE_ROOT where projects live somewhere else — otherwise the
+  # badge silently never fires.
   local root="${DOTENV_CODE_ROOT:-$HOME/code}" proj=""
   [[ "$PWD/" == "$root"/* ]] && proj="${${PWD#$root/}%%/*}"
   if [[ -z "$proj" ]]; then
@@ -90,14 +100,14 @@ fi
 # `atuin init` below actually finds atuin on a Linux box installed via that script.
 [ -f "$HOME/.atuin/bin/env" ] && . "$HOME/.atuin/bin/env"
 
-# XDG: make lazygit & friends read ~/.config (macOS defaults elsewhere otherwise)
+# XDG: make lazygit & friends read ~/.config
 export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
 
 # Re-capture credentials that came unlinked from the shared store. atuin and gh
 # rewrite theirs by rename(), which replaces dotenv-persist's symlink with
 # a real file in this VM — after which the refreshed token is no longer shared and
 # `vm rm` takes it with it. Backgrounded so a slow host mount can't stall the prompt;
-# a no-op (and instant) on any box without a persist dir, i.e. every Mac.
+# a no-op (and instant) on any box without a persist dir.
 [ -x "$HOME/.local/bin/dotenv-persist" ] && ("$HOME/.local/bin/dotenv-persist" link >/dev/null 2>&1 &)
 
 # atuin — one shared history, synced from the server. Every box (VM included) sees
@@ -114,11 +124,6 @@ elif ls --version >/dev/null 2>&1; then   # GNU coreutils
   alias ls='ls --color=auto'
   alias ll='ls -lh  --color=auto'
   alias la='ls -lAh --color=auto'
-else                                        # BSD ls (default on macOS)
-  export CLICOLOR=1
-  alias ls='ls -G'
-  alias ll='ls -lhG'
-  alias la='ls -lAhG'
 fi
 # Debian/Ubuntu ship bat as `batcat`.
 if command -v bat >/dev/null; then
@@ -145,7 +150,6 @@ bindkey -M emacs '\e\e' _sudo_toggle
 bindkey -M viins '\e\e' _sudo_toggle
 
 _src() { local f; for f in "$@"; do [[ -r "$f" ]] && { source "$f"; return 0; }; done; return 1; }
-_zshare="${HOMEBREW_PREFIX:-/opt/homebrew}/share"
 command -v fzf >/dev/null && eval "$(fzf --zsh 2>/dev/null)"
 if command -v fzf >/dev/null; then
   export FZF_DEFAULT_OPTS="\
@@ -174,10 +178,9 @@ zstyle ':fzf-tab:*' use-fzf-default-opts yes
 zstyle ':fzf-tab:complete:cd:*' fzf-preview 'eza --tree --level=2 --color=always --icons=always $realpath 2>/dev/null'
 zstyle ':fzf-tab:complete:*:*' fzf-preview 'bat --color=always --style=plain --line-range :200 $realpath 2>/dev/null || eza -la --color=always --icons=always $realpath 2>/dev/null'
 command -v zoxide >/dev/null && eval "$(zoxide init zsh)"
-_src "$_zshare/zsh-autosuggestions/zsh-autosuggestions.zsh" "$HOME/.local/share/zsh-autosuggestions/zsh-autosuggestions.zsh" /usr/share/zsh-autosuggestions/zsh-autosuggestions.zsh
+_src "$HOME/.local/share/zsh-autosuggestions/zsh-autosuggestions.zsh" /usr/share/zsh-autosuggestions/zsh-autosuggestions.zsh
 # fast-syntax-highlighting MUST be sourced last.
-_src "$_zshare/zsh-fast-syntax-highlighting/fast-syntax-highlighting.plugin.zsh" "$HOME/.local/share/zsh-fast-syntax-highlighting/fast-syntax-highlighting.plugin.zsh" /usr/share/zsh-fast-syntax-highlighting/fast-syntax-highlighting.plugin.zsh
-unset _zshare
+_src "$HOME/.local/share/zsh-fast-syntax-highlighting/fast-syntax-highlighting.plugin.zsh" /usr/share/zsh-fast-syntax-highlighting/fast-syntax-highlighting.plugin.zsh
 # fzf --zsh also binds Ctrl-R, so rebind atuin after.
 command -v atuin >/dev/null && { bindkey '^r' atuin-search 2>/dev/null; bindkey -M viins '^r' atuin-search 2>/dev/null; }
 
@@ -235,13 +238,6 @@ command -v bat >/dev/null && export MANPAGER="sh -c 'col -bx | bat -l man -p'" M
 
 alias g='git' gs='git status -sb' gd='git diff' gl='git log --oneline -20' gco='git checkout' gp='git push' gpl='git pull'
 alias ..='cd ..' ...='cd ../..' ....='cd ../../..'
-
-# kitten ssh pushes kitty terminfo to remotes (fixes "unknown terminal xterm-kitty"), but only in a bare
-# kitty shell. NOT inside tmux: the ssh kitten can't complete its handshake through tmux, so it dumps the
-# KITTY_DATA blob / leaks escape codes into other panes. KITTY_WINDOW_ID is inherited into tmux, so also guard on $TMUX.
-if command -v kitten >/dev/null 2>&1 && [[ -n "$KITTY_WINDOW_ID" && -z "$TMUX" ]]; then
-  alias ssh='kitten ssh'
-fi
 
 # Opt-in tmux auto-start (off by default: start tmux manually). Enable with TMUX_AUTOSTART=1 for interactive
 # top-level shells; non-exec so a broken ~/.tmux.conf doesn't kill the login shell.

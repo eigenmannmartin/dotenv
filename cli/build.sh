@@ -6,6 +6,7 @@
 set -eu
 
 out="$1"
+case "$out" in /*) ;; *) out="$PWD/$out" ;; esac # build() runs in $src
 src="$(cd "$(dirname "$0")" && pwd)"
 [ -n "${2:-}" ] && export GOOS="$2"
 [ -n "${3:-}" ] && export GOARCH="$3"
@@ -28,7 +29,8 @@ esac
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 gover="$(curl -fsSL --retry 3 'https://go.dev/VERSION?m=text' | head -n 1)"
-echo "==> dotenv-tools: no Go here — building with a throwaway $gover"
+[ -n "$gover" ] || { echo "build.sh: could not reach go.dev for a Go toolchain" >&2; exit 1; }
+echo "==> dotenv-tools: no usable Go here — building with a throwaway $gover"
 curl -fsSL --retry 3 "https://go.dev/dl/$gover.linux-$arch.tar.gz" | tar -xz -C "$tmp"
 export GOCACHE="$tmp/cache" GOPATH="$tmp/gopath"
 build "$tmp/go/bin/go"

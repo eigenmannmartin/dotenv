@@ -9,7 +9,7 @@
 # over plain ssh — is unavailable. `kitten ssh` normally pushes terminfo for you, but
 # `limactl shell`, plain `ssh` and VS Code remotes all bypass it.
 #
-# Runs after 20 (kitty may have just been installed, giving an offline source) and
+# Runs after 20 (which installs kitty-terminfo where apt has it) and
 # before 30 (which needs a startable tmux) — chezmoi orders scripts by the STRIPPED
 # target name (.chezmoiscripts/25-terminfo.sh), so the run_ prefix does not disturb
 # the 20 -> 25 -> 30 order.
@@ -32,12 +32,11 @@ ensure_terminfo() {  # <term-name>
   fi
 
   # 1) A locally installed kitty ships its own terminfo: offline, no sudo, no network.
-  for src in "$HOME/.local/kitty.app/share/terminfo" /usr/lib/kitty/terminfo; do
-    if [ -f "$src/x/$t" ]; then
-      mkdir -p "$HOME/.terminfo/x" && cp "$src/x/$t" "$HOME/.terminfo/x/$t" \
-        && { echo "==> installed '$t' terminfo from $src"; return 0; }
-    fi
-  done
+  src=/usr/lib/kitty/terminfo
+  if [ -f "$src/x/$t" ]; then
+    mkdir -p "$HOME/.terminfo/x" && cp "$src/x/$t" "$HOME/.terminfo/x/$t" \
+      && { echo "==> installed '$t' terminfo from $src"; return 0; }
+  fi
 
   # 2) Distro package — system-wide, so root/sudo shells get it too.
   if have apt-get; then

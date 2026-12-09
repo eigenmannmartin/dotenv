@@ -76,9 +76,9 @@ func parseLimaList(s string) []limaVM {
 	return res
 }
 
-func limaVMs() []limaVM {
-	s, _ := out("limactl", "list", "--json")
-	return parseLimaList(s)
+func limaVMs() ([]limaVM, error) {
+	s, err := out("limactl", "list", "--json")
+	return parseLimaList(s), err
 }
 
 // diskUsed is what the sparse disk image really occupies on the host.
@@ -133,7 +133,7 @@ func tilde(p string) string {
 // ---- vm overview -------------------------------------------------------------------
 
 func vmOverview() {
-	vms := limaVMs()
+	vms, _ := limaVMs()
 	running, cpus := 0, 0
 	var mem int64
 	for _, v := range vms {
@@ -199,17 +199,23 @@ func vmDoctor(args []string) {
 	c := &checker{}
 	var names []string
 	for _, a := range args {
-		switch a {
-		case "--fix":
+		switch {
+		case a == "--fix":
 			c.fix = true
-		case "--all", "-a":
+		case a == "--all" || a == "-a":
+		case strings.HasPrefix(a, "-"):
+			die("usage: vm doctor [name…] [--fix]")
 		default:
 			names = append(names, a)
 		}
 	}
 	var sick []string
 	fixable := false
-	vms := limaVMs()
+	// A failed list reads as "no VMs", and then every record and proxy looks orphaned.
+	vms, err := limaVMs()
+	if err != nil {
+		die("'limactl list' failed — nothing checked (run it to see why)")
+	}
 	byName := map[string]limaVM{}
 	for _, v := range vms {
 		byName[v.Name] = v
@@ -246,22 +252,27 @@ func vmDoctor(args []string) {
 	for _, n := range proxyNames() {
 		if _, ok := proxyAlive(n); !ok {
 			n := n
-			c.problem("proxy", "stale control socket for '"+n+"'", func() bool {
-				_ = os.Remove(proxyPortFile(n))
-				return os.Remove(proxyCtl(n)) == nil
-			})
+			// The .port file stays: it is how `vm proxy ensure` returns on the same port.
+			c.problem("proxy", "stale control socket for '"+n+"'", func() bool { return os.Remove(proxyCtl(n)) == nil })
+		}
+	}
+	// No VM at all is also what a different LIMA_HOME looks like: then nothing is removed.
+	gone := c.problem
+	if len(vms) == 0 {
+		gone = func(what, msg string, _ func() bool) {
+			c.warn(what, msg+" (Lima lists no VM at all — remove by hand if that is right)")
 		}
 	}
 	for _, p := range globOr(proxyAgentPlist("*")) {
 		n := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(p), proxyAgentLabel("")), ".plist")
 		if _, ok := byName[n]; !ok {
-			c.problem("proxy", "kept up for '"+n+"', which no longer exists", func() bool { return proxyAgentOff(n) })
+			gone("proxy", "kept up for '"+n+"', which no longer exists", func() bool { return proxyAgentOff(n) })
 		}
 	}
 	for _, p := range globOr(recordFile("*")) {
 		if _, ok := byName[filepath.Base(p)]; !ok {
 			p := p
-			c.problem("record", "'"+filepath.Base(p)+"' is recorded but no longer exists", func() bool { return os.Remove(p) == nil })
+			gone("record", "'"+filepath.Base(p)+"' is recorded but no longer exists", func() bool { return os.Remove(p) == nil })
 		}
 	}
 
@@ -316,6 +327,22 @@ func contains(l []string, s string) bool {
 
 // ---- dotenv-maint doctor: the same, from inside a box ------------------------------
 
+const diskFull = 85 // percent
+
+// diskUse is df's arithmetic: blocks reserved for root count as neither used nor free.
+func diskUse(path string) (pct int, freeGiB float64, ok bool) {
+	var st syscall.Statfs_t
+	if syscall.Statfs(path, &st) != nil {
+		return 0, 0, false
+	}
+	used := st.Blocks - st.Bfree
+	if used+st.Bavail == 0 {
+		return 0, 0, false
+	}
+	pct = int((used*100 + used + st.Bavail - 1) / (used + st.Bavail)) // rounded up, as df does
+	return pct, float64(st.Bavail) * float64(st.Bsize) / (1 << 30), true
+}
+
 func maintDoctor(fix, quietSummary bool) {
 	c := &checker{fix: fix}
 	self := func(args ...string) func() bool {
@@ -336,16 +363,24 @@ func maintDoctor(fix, quietSummary bool) {
 		case n == "0":
 			c.ok("dotfiles", rev)
 		default:
-			c.problem("dotfiles", rev+", "+n+" commit(s) behind", self("dotenv-maint", "update"))
+			c.problem("dotfiles", rev+", "+n+" commit(s) behind", func() bool {
+				if selfRun(false, "dotenv-maint", "update") != nil {
+					return false
+				}
+				left, err := out("git", "-C", repo, "rev-list", "--count", "HEAD..@{upstream}")
+				return err == nil && left == "0" // update only warns when it cannot fast-forward
+			})
 		}
 	}
 
-	var st syscall.Statfs_t
-	if syscall.Statfs("/", &st) == nil && st.Blocks > 0 {
-		pct := 100 - int(st.Bavail*100/st.Blocks)
-		msg := fmt.Sprintf("%d%% used, %.1f GiB free", pct, float64(st.Bavail)*float64(st.Bsize)/(1<<30))
-		if pct >= 85 {
-			c.problem("disk", msg, func() bool { maintClean(); return true })
+	if pct, free, ok := diskUse("/"); ok {
+		msg := fmt.Sprintf("%d%% used, %.1f GiB free", pct, free)
+		if pct >= diskFull {
+			c.problem("disk", msg, func() bool {
+				maintClean()
+				after, _, _ := diskUse("/")
+				return after < diskFull
+			})
 		} else {
 			c.ok("disk", msg)
 		}
@@ -380,7 +415,8 @@ func maintDoctor(fix, quietSummary bool) {
 		var local []string
 		for _, p := range persistPaths() {
 			rel := strings.TrimSuffix(p, "/")
-			if src := filepath.Join(h, rel); exists(src) && !linksTo(src, filepath.Join(store, rel)) {
+			src, dst := filepath.Join(h, rel), filepath.Join(store, rel)
+			if exists(src) && !linksTo(src, dst) && !samePlace(src, dst) {
 				local = append(local, rel)
 			}
 		}
@@ -412,6 +448,8 @@ func maintDoctor(fix, quietSummary bool) {
 		switch {
 		case broken != "" && len(agentKeys()) > 0:
 			c.problem("signing", broken, self("git-signing", "setup", "--agent", "--force"))
+		case broken != "" && store != "" && !isDir(store) && (strings.Contains(store, "/vm-logins.d/") || key == localKeyPath()):
+			c.warn("signing", broken+" — its key is in the login store, which is not mounted")
 		case broken != "" && strings.Contains(store, "/vm-logins.d/"):
 			c.problem("signing", broken, self("git-signing", "setup", "--local", "--force"))
 		case broken != "":

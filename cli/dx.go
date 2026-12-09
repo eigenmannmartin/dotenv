@@ -25,19 +25,17 @@ In every case the container gets a socket, never a key.
 Brings the container up on first use. Repos need a .devcontainer/ (copy dotenv's).
 `
 
-// dxAgentSock picks the agent socket to mount: the forwarded one, or a local agent
-// holding the VM's own key. Docker will not start a container whose bind source is
-// missing, so there should always be one.
+// dxAgentSock picks the agent socket to mount: a local agent holding the box's own key
+// if that is what it signs with, else the forwarded one — even when that has no keys
+// right now (1Password locked); a local agent would be empty for good.
 func dxAgentSock() string {
-	fwd := os.Getenv("SSH_AUTH_SOCK")
-	if isSocket(fwd) && len(agentKeys()) > 0 {
+	if gitGet("user.signingkey") == localKeyPath() {
+		if s, err := selfOut("git-signing", "agent"); err == nil && isSocket(s) {
+			return s
+		}
+	}
+	if fwd := os.Getenv("SSH_AUTH_SOCK"); isSocket(fwd) {
 		return fwd
-	}
-	if s, err := selfOut("git-signing", "agent"); err == nil && isSocket(s) {
-		return s
-	}
-	if isSocket(fwd) {
-		return fwd // an agent with no keys: still mountable
 	}
 	return ""
 }
@@ -66,22 +64,34 @@ func dxMain(args []string) {
 	if sock != "" {
 		os.Setenv("DEVCONTAINER_SSH_SOCK", sock)
 	}
-	// How the container should reach GitHub — the same way this box does. setup.sh
-	// reads it (as DOTENV_GIT_AUTH) when the container is created.
+	// What devcontainer.json hands on to the container, for setup.sh: how this box
+	// reaches GitHub, which agent key it signs with, and the git-signing to do it with.
 	os.Setenv("DEVCONTAINER_GIT_AUTH", authMode())
+	if p := gitGet("user.signingkey"); strings.HasSuffix(p, ".pub") {
+		if f := strings.Fields(readFirstLine(p)); len(f) >= 2 {
+			os.Setenv("DEVCONTAINER_SIGNING_KEY", f[1])
+		}
+	}
+	if self, err := selfPath(); err == nil {
+		os.Setenv("DEVCONTAINER_DOTENV_TOOLS", self)
+	}
 
 	ids, _ := out("docker", "ps", "-q", "-f", "label=devcontainer.local_folder="+root)
 	running, _, _ := strings.Cut(ids, "\n")
 
-	// A forwarded agent's socket path is new for every ssh session, but the container
-	// keeps the one it was created with — which stops existing when that session ends.
+	// A forwarded agent's socket path is new for every ssh connection, but the container
+	// keeps the one it was created with — which stops existing when that connection ends.
 	// Signing and push then fail with "agent refused" for no visible reason, so say it.
-	if running != "" && !rebuild && sock != "" {
+	if running != "" && !rebuild {
 		src, _ := out("docker", "inspect", "-f",
 			`{{range .Mounts}}{{if eq .Destination "/ssh-agent"}}{{.Source}}{{end}}{{end}}`, running)
 		if src != "" && src != sock && !isSocket(src) {
+			how := "Recreate it with: dx --rebuild"
+			if sock == "" {
+				how = "This pane has no live one either — recreate it from a new pane with: dx --rebuild"
+			}
 			warn("this container was created under an earlier login — its SSH agent socket is gone,\n" +
-				"    so signing and push will fail in it. Recreate it with: dx --rebuild")
+				"    so signing and push will fail in it. " + how)
 		}
 	}
 
@@ -96,23 +106,31 @@ func dxMain(args []string) {
 		up = nil
 	}
 	if up != nil {
+		if sock == "" { // docker will not create a container whose bind source is missing
+			die("no SSH agent to give the container: SSH_AUTH_SOCK is not a live socket in this shell (an old tmux pane?) — open a new one, or run 'git-signing setup'")
+		}
 		c := exec.Command("devcontainer", up...)
 		c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stderr, os.Stderr // our stdout is the command's
 		if c.Run() != nil {
-			die("devcontainer up failed")
+			die("devcontainer up failed (a container from an earlier login may point at an agent socket that is gone: dx --rebuild)")
 		}
 	}
 	if len(args) == 0 {
 		return
 	}
 
-	ea := []string{"exec", "--workspace-folder", root}
 	// This box's gh token, for this one command: gh and HTTPS git in the container use
-	// it without it being written anywhere inside.
+	// it without it being written anywhere inside. Through the environment and
+	// devcontainer.json's remoteEnv, not our argv — tmux-resurrect saves what a pane runs.
 	if have("gh") {
 		if tok, err := out("gh", "auth", "token"); err == nil && tok != "" {
-			ea = append(ea, "--remote-env", "GH_TOKEN="+tok)
+			os.Setenv("DEVCONTAINER_GH_TOKEN", tok)
+			if b, err := os.ReadFile(root + "/.devcontainer/devcontainer.json"); err == nil &&
+				!strings.Contains(string(b), "DEVCONTAINER_GH_TOKEN") && authMode() == "https" {
+				warn("this repo's devcontainer.json does not hand this box's gh token on, so push has none\n" +
+					"    in the container — add: \"remoteEnv\": { \"GH_TOKEN\": \"${localEnv:DEVCONTAINER_GH_TOKEN}\" }")
+			}
 		}
 	}
-	execReplace(nil, "devcontainer", append(append(ea, "--"), args...)...)
+	execReplace(nil, "devcontainer", append([]string{"exec", "--workspace-folder", root, "--"}, args...)...)
 }
