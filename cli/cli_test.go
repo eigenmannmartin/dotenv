@@ -697,3 +697,14 @@ esac
 		t.Errorf("no checkout: %+v\n%s", c, got)
 	}
 }
+
+func TestOlderVersion(t *testing.T) {
+	for _, c := range []struct {
+		a, b  string
+		older bool
+	}{{"2.0.3", "2.1.4", true}, {"2.1.4", "2.1.4", false}, {"2.10.0", "2.9", false}, {"2.1", "2.1.4", true}, {"2.1.4-rc1", "2.1.4", false}, {"1.2.10", "1.2.9", false}} {
+		if got := olderVersion(c.a, c.b); got != c.older {
+			t.Errorf("olderVersion(%s, %s) = %v", c.a, c.b, got)
+		}
+	}
+}

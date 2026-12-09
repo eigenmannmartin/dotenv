@@ -14,57 +14,28 @@
 # target name (.chezmoiscripts/25-terminfo.sh), so the run_ prefix does not disturb
 # the 20 -> 25 -> 30 order.
 #
-# run_after_, deliberately not run_onchange_: this asserts an invariant rather than
-# performing a one-off install, and every source below can fail transiently (apt
-# unreachable, no network). run_onchange_ hashes the script, runs it once and never
-# retries — one unlucky first apply would leave the box permanently without terminfo.
+# run_after_, deliberately not run_onchange_: this asserts an invariant, and apt can fail
+# transiently (20 installs kitty-terminfo in an all-or-nothing batch and is not retried).
 # When the entry is already there the whole script is a single infocmp, about 1 ms.
+# Where apt cannot help, ~/.config/dotenv/term-guard.sh falls TERM back to xterm-256color
+# in interactive shells.
 set -uo pipefail
 
 {{ if eq .chezmoi.os "linux" -}}
-have() { command -v "$1" >/dev/null 2>&1; }
-
 ensure_terminfo() {  # <term-name>
-  local t="$1" src tmp SUDO
+  local t="$1" SUDO
 
   if infocmp -x "$t" >/dev/null 2>&1; then
     echo "==> terminfo '$t' already present"; return 0
   fi
-
-  # 1) A locally installed kitty ships its own terminfo: offline, no sudo, no network.
-  src=/usr/lib/kitty/terminfo
-  if [ -f "$src/x/$t" ]; then
-    mkdir -p "$HOME/.terminfo/x" && cp "$src/x/$t" "$HOME/.terminfo/x/$t" \
-      && { echo "==> installed '$t' terminfo from $src"; return 0; }
-  fi
-
-  # 2) Distro package — system-wide, so root/sudo shells get it too.
-  if have apt-get; then
+  # Distro package — system-wide, so root/sudo shells get it too.
+  if command -v apt-get >/dev/null 2>&1; then
     SUDO=""; [ "$(id -u)" -ne 0 ] && SUDO="sudo"
     if $SUDO apt-get install -y -qq kitty-terminfo 2>/dev/null \
        && infocmp -x "$t" >/dev/null 2>&1; then
       echo "==> installed '$t' terminfo from apt (kitty-terminfo)"; return 0
     fi
   fi
-
-  # 3) Upstream source compiled into ~/.terminfo (no sudo, needs network).
-  if have tic && have curl; then
-    tmp="$(mktemp)"
-    if curl -fsSL --connect-timeout 5 --max-time 20 -o "$tmp" \
-         https://raw.githubusercontent.com/kovidgoyal/kitty/master/terminfo/kitty.terminfo \
-       && tic -x -o "$HOME/.terminfo" "$tmp" 2>/dev/null; then
-      rm -f "$tmp"; echo "==> compiled '$t' terminfo into ~/.terminfo"; return 0
-    fi
-    rm -f "$tmp"
-  fi
-
-  # No step 4 here on purpose: ~/.config/dotenv/term-guard.sh already covers the
-  # "terminfo could not be installed" case at shell level by falling $TERM back to
-  # xterm-256color (which does resolve, and whose terminfo has Ms, so tmux still
-  # starts AND still emits OSC 52). A second fallback that writes an alias entry into
-  # ~/.terminfo would shadow /usr/share/terminfo and mask a real kitty-terminfo
-  # installed later, so it would need its own detect/delete/throttle machinery to be
-  # safe. One mechanism, in the simpler place.
   echo "WARN: could not install terminfo for '$t' — falling back to term-guard.sh (TERM -> xterm-256color)"
   return 1
 }

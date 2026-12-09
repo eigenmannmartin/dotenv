@@ -1,6 +1,7 @@
 # dotenv Lima template — a bare Ubuntu VM. `vm new` (template://dotenv) passes
 # cpus/memory/disk and mounts, and installs this repo in it over ssh once it is up.
-minimumLimaVersion: "1.1.0"
+# Its ubuntu image is then 26.04 or newer, whose apt Neovim and fzf this config needs.
+minimumLimaVersion: "2.1.4"
 
 # NOT `template://ubuntu` — that is `_images/ubuntu` + `_default/mounts`, and the
 # latter shares your whole home directory into the guest. Basing on the image alone

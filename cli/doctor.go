@@ -230,6 +230,7 @@ func vmDoctor(args []string) {
 	fmt.Println("==> host")
 	if tpl := filepath.Join(limaDir(), "_templates/dotenv.yaml"); exists(tpl) {
 		c.ok("template", tilde(tpl))
+		limaVersion(c, tpl)
 	} else {
 		c.warn("template", tilde(tpl)+" is missing — chezmoi apply")
 	}
@@ -369,6 +370,58 @@ func hostBrew(c *checker) {
 		c.line("note", "brew", "no longer in the Brewfile: "+strings.Join(old, " ")+
 			" — brew uninstall (a user/repo: brew untap) what you do not use yourself")
 	}
+}
+
+var minLima = regexp.MustCompile(`(?m)^minimumLimaVersion:\s*"?([0-9.]+)`)
+
+// limaVersion warns when Lima is older than the template asks for: Lima then refuses to
+// create a VM from it. The Brewfile is bundled with --no-upgrade, so nothing else upgrades it.
+func limaVersion(c *checker, tpl string) {
+	b, _ := os.ReadFile(tpl)
+	m := minLima.FindStringSubmatch(string(b))
+	ver, _ := out("limactl", "--version")
+	got := strings.TrimPrefix(ver, "limactl version ")
+	if m == nil || !olderVersion(got, m[1]) {
+		return
+	}
+	msg := fmt.Sprintf("Lima %s is older than the template needs (%s), so vm new fails — brew upgrade lima", got, m[1])
+	if runtime.GOOS != "darwin" {
+		c.warn("lima", msg)
+		return
+	}
+	c.problem("lima", msg, func() bool { return run("brew", "upgrade", "lima") == nil })
+}
+
+// olderVersion compares dotted version numbers; anything after a number (2.1.4-rc1) is ignored.
+func olderVersion(a, b string) bool {
+	num := func(s string) []int {
+		var n []int
+		for _, f := range strings.Split(s, ".") {
+			i := 0
+			for _, r := range f {
+				if r < '0' || r > '9' {
+					break
+				}
+				i = i*10 + int(r-'0')
+			}
+			n = append(n, i)
+		}
+		return n
+	}
+	x, y := num(a), num(b)
+	for i := 0; i < len(x) || i < len(y); i++ {
+		var p, q int
+		if i < len(x) {
+			p = x[i]
+		}
+		if i < len(y) {
+			q = y[i]
+		}
+		if p != q {
+			return p < q
+		}
+	}
+	return false
 }
 
 // hostGit warns about ~/.gitconfig entries that run a program which is not installed, such
