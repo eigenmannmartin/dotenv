@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"encoding/json"
 	"io"
 	"os"
 	"os/exec"
@@ -889,10 +890,12 @@ G=a#b
 // op-dump answers a helper from before (a plain list) and the current one (raw bytes).
 func TestOpDump(t *testing.T) {
 	t.Setenv("DOTENV_OP_0", "a\xff")
-	if got := printed(t, func() { opDump([]string{"1"}) }); got != `["a\ufffd"]`+"\n" {
-		t.Errorf("plain: %q", got)
+	var plain []string
+	if err := json.Unmarshal([]byte(printed(t, func() { opDump([]string{"1"}) })), &plain); err != nil || len(plain) != 1 || plain[0] != "a\ufffd" {
+		t.Errorf("plain: %q %v", plain, err)
 	}
-	if got := printed(t, func() { opDump([]string{"1", "raw"}) }); got != `{"raw":["Yf8="]}`+"\n" {
-		t.Errorf("raw: %q", got)
+	var d struct{ Raw [][]byte }
+	if err := json.Unmarshal([]byte(printed(t, func() { opDump([]string{"1", "raw"}) })), &d); err != nil || len(d.Raw) != 1 || string(d.Raw[0]) != "a\xff" {
+		t.Errorf("raw: %q %v", d.Raw, err)
 	}
 }
