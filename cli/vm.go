@@ -485,7 +485,7 @@ func vmMain(args []string) {
 	case "op-serve":
 		opServe(needName("vm op-serve <name>"))
 	case "op-dump":
-		opDump(needName("vm op-dump <n>"))
+		opDump(args)
 	default:
 		die("unknown command '%s' (try: vm --help)", cmd)
 	}

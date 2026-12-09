@@ -33,6 +33,8 @@ vm update --all [--system] [--clean] # dotfiles; apt upgrade; free disk
 vm doctor [--fix]                    # check host + VMs, repair what is safe to
 ```
 
+Tab completes `vm`'s commands, options, profiles and VM names (zsh, on the Mac).
+
 **VS Code.** In a VM, `code ./asdf` (or `code` for the current directory) opens it in VS
 Code on the Mac, connected to the VM over Remote-SSH: a folder in a window of its own, a
 file in an editor; the editor's terminal and extensions run in the VM. `chezmoi apply`

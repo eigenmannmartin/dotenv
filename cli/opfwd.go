@@ -422,7 +422,7 @@ func opReadAll(account string, refs []string) opReply {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, realOp(), append(a, "--", self, "vm", "op-dump", strconv.Itoa(len(refs)))...)
+	cmd := exec.CommandContext(ctx, realOp(), append(a, "--", self, "vm", "op-dump", strconv.Itoa(len(refs)), "raw")...)
 	for _, e := range os.Environ() {
 		if !strings.HasPrefix(e, "OP_ACCOUNT=") {
 			cmd.Env = append(cmd.Env, e)
@@ -432,12 +432,15 @@ func opReadAll(account string, refs []string) opReply {
 	cmd.Stderr = &stderr
 	b, err := cmd.Output()
 	var d struct{ Raw [][]byte }
-	if err != nil || json.Unmarshal(b, &d) != nil || len(d.Raw) != len(refs) {
-		msg := "op on the Mac failed"
+	if err != nil {
+		msg := "op on the Mac failed: " + err.Error()
 		if l := strings.TrimSpace(strings.SplitN(stderr.String(), "\n", 2)[0]); l != "" {
-			msg += ": " + l
+			msg = "op on the Mac failed: " + l
 		}
 		return opReply{Error: msg}
+	}
+	if json.Unmarshal(b, &d) != nil || len(d.Raw) != len(refs) {
+		return opReply{Error: "op on the Mac answered, but not in a form this helper reads — restart it: pkill -f 'dotenv-tools vm op-serve'"}
 	}
 	rep := opReply{Raw: d.Raw}
 	for _, v := range d.Raw {
@@ -447,15 +450,26 @@ func opReadAll(account string, refs []string) opReply {
 }
 
 // opDump runs under op run (opReadAll).
-func opDump(n string) {
-	k, _ := strconv.Atoi(n)
+// `vm op-dump N raw`: {"raw": [base64…]}, the bytes as they are. Without raw, the plain
+// list that a helper from before keeps asking for until it is restarted.
+func opDump(args []string) {
 	var d struct {
-		Raw [][]byte `json:"raw"` // base64 in JSON: the bytes as they are
+		Raw [][]byte `json:"raw"`
 	}
+	k := 0
+	if len(args) > 0 {
+		k, _ = strconv.Atoi(args[0])
+	}
+	var vals []string
 	for i := 0; i < k; i++ {
-		d.Raw = append(d.Raw, []byte(os.Getenv(fmt.Sprintf("DOTENV_OP_%d", i))))
+		v := os.Getenv(fmt.Sprintf("DOTENV_OP_%d", i))
+		d.Raw, vals = append(d.Raw, []byte(v)), append(vals, v)
 	}
-	_ = json.NewEncoder(os.Stdout).Encode(d)
+	if len(args) > 1 && args[1] == "raw" {
+		_ = json.NewEncoder(os.Stdout).Encode(d)
+	} else {
+		_ = json.NewEncoder(os.Stdout).Encode(vals)
+	}
 }
 
 // opFor is the command that asks, for the Mac's dialog.

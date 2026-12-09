@@ -1,0 +1,80 @@
+#compdef vm
+# vm: its commands and options, and the VMs, which are the directories of Lima's home that
+# hold a lima.yaml (read here, so completing never waits for limactl).
+
+_vm_names() {
+  local -a names=( ${LIMA_HOME:-$HOME/.lima}/[^_]*/lima.yaml(N:h:t) )
+  _wanted vms expl VM compadd -a names
+}
+
+_vm_scope() {
+  _message 'op://vault/item/field or op://vault/*'
+  _wanted off expl 'end it' compadd off
+}
+
+local -a cmds=(
+  'new:create a VM'
+  'ssh:its tmux, in its mount'
+  'shell:a shell in it'
+  'ls:list the VMs'
+  'start:start it'
+  'stop:stop it'
+  'rm:delete it'
+  'resize:change cpus, memory or disk'
+  'rebuild:delete and recreate it as it was made'
+  'autostart:start it at Mac login'
+  'update:its dotfiles, apt, free disk'
+  'doctor:check the Mac and the running VMs'
+  "op:what it may read from this Mac's 1Password"
+  'proxy:SOCKS5 through a VM'
+)
+local -a new_opts=(
+  '*'{-p,--profile}'[profiles, comma-separated]:profile:_values -s , profile "dev[editor, k8s, docker]" "ai[dev + coding agents, isolated]" "vpn[a lean proxy box]"'
+  '*'{-m,--mount}'[a Mac directory: DIR or DIR\:ro]:directory:_files -/'
+  '--no-mounts[none of vm-mounts]'
+  '--cpus[CPUs]:count:'
+  '--memory[memory in GiB]:GiB:'
+  '--disk[disk in GiB]:GiB:'
+  '--logins[where its logins live]:logins:(shared own none)'
+  '(--no-forward-agent)--forward-agent[forward the SSH agent]'
+  '(--forward-agent)--no-forward-agent[no SSH agent]'
+  '--autostart[start it at Mac login]'
+  '--op-token[a service-account token, by reference]:op\://vault/item/field:'
+  '--ref[the dotfiles branch]:ref:'
+  '--repo[the dotfiles repository]:url:'
+)
+
+if (( CURRENT == 2 )); then
+  _describe -t commands 'vm command' cmds
+  return
+fi
+local cmd=$words[2]
+shift words; (( CURRENT-- ))
+case $cmd in
+  new|create) _arguments : '1:name of the new VM:' $new_opts ;;
+  rebuild) _arguments : '1:VM:_vm_names' $new_opts ;;
+  ssh|attach|a) _arguments : '1:VM:_vm_names' '-t[a terminal for the command]' '*::command:_normal' ;;
+  shell|sh|start|stop) _arguments : '1:VM:_vm_names' ;;
+  rm|delete) _arguments : '*:VM:_vm_names' ;;
+  resize) _arguments : '1:VM:_vm_names' '--cpus[CPUs]:count:' '--memory[memory in GiB]:GiB:' '--disk[disk in GiB, grows only]:GiB:' ;;
+  autostart) _arguments : '1:VM:_vm_names' '2:state:(on off)' ;;
+  update) _arguments : '*:VM:_vm_names' '--all[every VM]' '--system[apt upgrade too]' '--clean[free disk]' ;;
+  doctor) _arguments : '*:VM:_vm_names' '--fix[repair what is safe to]' ;;
+  op) _arguments : '1:VM:_vm_names' '*:scope:_vm_scope' ;;
+  proxy)
+    if (( CURRENT == 2 )); then
+      _alternative 'commands:proxy command:((open\:"a Chrome window through it" autostart\:"keep it up from Mac login" status\:"what runs" stop\:"stop it"))' 'vms:VM:_vm_names'
+      return
+    fi
+    case $words[2] in
+      open|stop) (( CURRENT == 3 )) && _vm_names ;;
+      autostart)
+        if (( CURRENT == 3 )); then
+          _alternative 'off:turn it off:(off)' 'vms:VM:_vm_names'
+        elif (( CURRENT == 4 )) && [[ $words[3] == off ]]; then
+          _vm_names
+        fi ;;
+      status) ;;
+      *) (( CURRENT == 3 )) && _message 'port (default 1080)' ;;
+    esac ;;
+esac
