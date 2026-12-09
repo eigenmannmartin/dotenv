@@ -140,7 +140,7 @@ type newOpts struct {
 func splitList(s string) []string { return strings.Fields(strings.ReplaceAll(s, ",", " ")) }
 
 func parseNew(args []string) (*newOpts, error) {
-	o := &newOpts{features: featureSet{}}
+	o := &newOpts{features: featureSet{}, repo: dotfilesRepo, ref: "main"}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		val := func() (string, error) {
@@ -604,19 +604,7 @@ func vmNew(name string, args []string, replacing func()) {
 	}
 	cpus, memory, disk := pick(o.cpus, size.cpus), pick(o.memory, size.mem), pick(o.disk, size.disk)
 
-	// --param is rejected outright for keys the template does not declare, so a typo
-	// here fails loudly at create time rather than silently doing nothing.
-	la := []string{"start", "--tty=false", "--name=" + name, "--param", "Features=" + features}
-	if o.repo != "" {
-		la = append(la, "--param", "Repo="+o.repo)
-	}
-	if o.ref != "" {
-		la = append(la, "--param", "Ref="+o.ref)
-	}
-	if store != "" { // Lima keeps the host path inside the guest, so this is also the guest path
-		la = append(la, "--param", "PersistDir="+store)
-	}
-	la = append(la, "--cpus="+cpus, "--memory="+memory, "--disk="+disk)
+	la := []string{"start", "--tty=false", "--name=" + name, "--cpus=" + cpus, "--memory=" + memory, "--disk=" + disk}
 	if o.agent == "off" {
 		// The template forwards the agent; a bool cannot be a param, so turn it off
 		// with a yq edit of the instance config instead.
@@ -624,11 +612,6 @@ func vmNew(name string, args []string, replacing func()) {
 	}
 	for _, m := range mounts {
 		la = append(la, "--mount", csvQuote(m))
-	}
-	// Lima 2 can show the dotfiles install as it runs; without that, it is minutes of
-	// silence after its last "Forwarding TCP" line.
-	if h, _ := out("limactl", "start", "--help"); strings.Contains(h, "--progress") {
-		la = append(la, "--progress")
 	}
 	template := os.Getenv("VM_TEMPLATE")
 	if template == "" {
@@ -656,7 +639,6 @@ func vmNew(name string, args []string, replacing func()) {
 		fmt.Println("    ssh agent: not forwarded — this VM gets a key of its own (git-signing)")
 	}
 
-	// The readiness probe in the template is what makes a failed bootstrap fail here.
 	if err := run("limactl", la...); err != nil {
 		die("limactl could not create '%s'", name)
 	}
@@ -672,6 +654,16 @@ func vmNew(name string, args []string, replacing func()) {
 			warn("could not enable autostart — try: vm autostart %s", name)
 		}
 	}
+	// The dotfiles install runs from here and not as a Lima provision script: Lima waits
+	// ten minutes for those and shows nothing meanwhile. Over a connection of its own,
+	// because the install adds groups (docker) that a session on an older one lacks.
+	fmt.Printf("\n==> vm: installing the dotfiles in '%s' (%s)\n", name, features)
+	env := "REPO=" + shQuote(o.repo) + " REF=" + shQuote(o.ref) + " STORE=" + shQuote(store) + " DOTENV_FEATURES=" + shQuote(features)
+	sa := append([]string{"-F", vmSSHConfig(name), "-o", "ControlPath=none", "-T"}, sshKeepalive...)
+	if run("ssh", append(sa, "lima-"+name, env+" bash -c "+shQuote(guestInstall))...) != nil {
+		die("the install in '%s' failed — when the cause is fixed: vm rebuild %s", name, name)
+	}
+
 	// Only an ssh session carries the forwarded agent, so signing is set up from here —
 	// in the mode this VM was made for: an agent that happens to be empty right now must
 	// not make a normal VM mint a key of its own.
@@ -682,6 +674,17 @@ func vmNew(name string, args []string, replacing func()) {
 	}
 	fmt.Printf("\n==> vm: '%s' ready — enter it with: vm shell %s\n", name, name)
 }
+
+const dotfilesRepo = "https://github.com/eigenmannmartin/dotenv.git"
+
+// guestInstall runs in a new VM: fetch this repo and apply it. $STORE is the login
+// store's path, the same in the guest as on the Mac, for dotenv-persist.
+const guestInstall = `set -eu
+src="$HOME/.local/share/dotenv"
+[ -d "$src/.git" ] || git clone --branch "$REF" "$REPO" "$src"
+mkdir -p "$HOME/.config/dotenv"
+[ -z "$STORE" ] || printf '%s\n' "$STORE" >"$HOME/.config/dotenv/persist-dir"
+exec "$src/install.sh"`
 
 // vmRebuild deletes the VM and recreates it with the options it was created with. What
 // survives is what was designed to: the login store and anything on a --mount.

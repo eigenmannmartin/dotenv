@@ -34,6 +34,9 @@ func out(name string, args ...string) (string, error) {
 // run runs a command attached to our own stdin/stdout/stderr.
 func run(name string, args ...string) error { return runEnv(nil, name, args...) }
 
+// shQuote makes s one word for a POSIX shell.
+func shQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
 // runEnv is run with extra NAME=value pairs in the child's environment.
 func runEnv(env []string, name string, args ...string) error {
 	c := exec.Command(name, args...)
