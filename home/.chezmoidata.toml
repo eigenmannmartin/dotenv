@@ -25,3 +25,8 @@
 #
 # Choose per machine with:  DOTENV_FEATURES=core,devlite ./install.sh
 features = ["core", "dev", "k8s", "vpn"]
+
+# Port of the Mac's url-opener (Library/LaunchAgents/dev.dotenv.url-opener.plist),
+# listening on the Mac's loopback. A Lima guest reaches it as host.lima.internal,
+# which is how `open-url` in a VM opens links in the Mac's browser.
+urlOpenerPort = 47321

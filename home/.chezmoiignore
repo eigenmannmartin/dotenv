@@ -47,4 +47,7 @@
 {{ if ne .chezmoi.os "darwin" }}
 .lima
 .local/bin/vm
+{{/* The receiving end of open-url: VMs hand links to the Mac's browser through it. */}}
+Library
+.local/bin/url-opener
 {{ end }}
