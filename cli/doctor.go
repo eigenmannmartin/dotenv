@@ -60,23 +60,32 @@ func (c *checker) summary() {
 
 var (
 	stdin       = bufio.NewReader(os.Stdin)
-	interactive = func() bool { return isTTY(os.Stdin) }
+	interactive = func() bool { // a terminal, and not /dev/null (also a character device)
+		si, err1 := os.Stdin.Stat()
+		ni, err2 := os.Stat(os.DevNull)
+		return isTTY(os.Stdin) && (err1 != nil || err2 != nil || !os.SameFile(si, ni))
+	}
 )
 
+// ask returns the first letter of the answer, lower-cased: "yes" is y.
 func ask(prompt string) string {
 	fmt.Print(prompt)
 	a, _ := stdin.ReadString('\n')
-	return strings.ToLower(strings.TrimSpace(a))
+	if a = strings.ToLower(strings.TrimSpace(a)); a != "" {
+		a = a[:1]
+	}
+	return a
 }
 
 // keepFile lists what the owner told `vm doctor --fix` to keep: not offered again.
 func keepFile() string { return filepath.Join(configDir(), "doctor-keep") }
 
+func kept() []string { b, _ := os.ReadFile(keepFile()); return lines(string(b)) }
+
 // offer names what the Mac no longer needs. Under --fix in a terminal it asks first:
-// all of it, each in turn (no keeps it for good), or not now.
-func (c *checker) offer(what, intro, hint string, items []string, remove func(string) bool) {
-	b, _ := os.ReadFile(keepFile())
-	keep := lines(string(b))
+// all of it, each in turn (k keeps it for good), or not now. remove says where it went.
+func (c *checker) offer(what, intro, hint string, items []string, remove func(string) (string, error)) {
+	keep := kept()
 	var todo []string
 	for _, it := range items {
 		if !contains(keep, it) {
@@ -97,8 +106,8 @@ func (c *checker) offer(what, intro, hint string, items []string, remove func(st
 	}
 	for _, it := range todo {
 		if all == "e" {
-			a := ask("            remove " + it + "? y, n = keep it for good, enter = not now ")
-			if a == "n" && os.MkdirAll(configDir(), 0o755) == nil {
+			a := ask("            remove " + it + "? y, k = keep it for good, enter = not now [y/k/N] ")
+			if a == "k" && os.MkdirAll(configDir(), 0o755) == nil {
 				if f, err := os.OpenFile(keepFile(), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
 					fmt.Fprintln(f, it)
 					f.Close()
@@ -108,11 +117,11 @@ func (c *checker) offer(what, intro, hint string, items []string, remove func(st
 				continue
 			}
 		}
-		if remove(it) {
+		if detail, err := remove(it); err == nil {
 			c.done++
-			c.line("FIXED", what, "removed "+it)
+			c.line("FIXED", what, "removed "+it+detail)
 		} else {
-			c.line("note", what, it+" stays (see above why)")
+			c.line("note", what, it+" stays: "+err.Error())
 		}
 	}
 }
@@ -438,16 +447,34 @@ func hostBrew(c *checker) {
 	} else {
 		c.ok("brew", "all of the Brewfile is installed")
 	}
-	removed := false
-	c.offer("brew", "no longer in the Brewfile", "vm doctor --fix offers to uninstall them", old, func(name string) bool {
-		cmd := map[string][]string{"brew": {"uninstall"}, "cask": {"uninstall", "--cask"}, "tap": {"untap"}}[kinds[name]]
-		ok := run("brew", append(cmd, name)...) == nil
-		removed = removed || ok
-		return ok
-	})
-	if removed {
-		_ = run("brew", "autoremove") // what only those needed
+	// A tap goes only once nothing of it is left: brew untap would otherwise offer to
+	// uninstall that too. One whose formula is kept for good is not offered.
+	held := func(tap string) string {
+		for _, o := range old {
+			if kinds[o] != "tap" && strings.HasPrefix(o, tap+"/") && has(kinds[o], o) {
+				return o
+			}
+		}
+		return ""
 	}
+	var offered []string
+	for _, n := range old {
+		if kinds[n] != "tap" || !contains(kept(), held(n)) {
+			offered = append(offered, n)
+		}
+	}
+	c.offer("brew", "no longer in the Brewfile", "vm doctor --fix in a terminal offers to uninstall them", offered, func(name string) (string, error) {
+		if h := held(name); kinds[name] == "tap" && h != "" {
+			return "", fmt.Errorf("%s from it is still installed", h)
+		}
+		cmd := exec.Command("brew", append(map[string][]string{"brew": {"uninstall"}, "cask": {"uninstall", "--cask"}, "tap": {"untap"}}[kinds[name]], name)...)
+		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr // no stdin: brew asks nothing on our terminal
+		// brew exits 0 for a pinned one, or one with versions left: what counts is what is installed.
+		if err := cmd.Run(); err != nil || has(kinds[name], name) {
+			return "", errors.New("brew said why above")
+		}
+		return "", nil
+	})
 }
 
 var minLima = regexp.MustCompile(`(?m)^minimumLimaVersion:\s*"?([0-9.]+)`)
@@ -506,20 +533,25 @@ func olderVersion(a, b string) bool {
 // as the delta pager the old setup configured: git fails on them.
 func hostGit(c *checker) {
 	set, _ := out("git", "config", "--global", "--get-regexp", `^(core\.pager|interactive\.difffilter|filter\..*\.process|credential\..*\.helper)$`)
+	seen := map[string]bool{}
 	for _, l := range strings.Split(set, "\n") {
 		key, val, _ := strings.Cut(l, " ")
 		f := strings.Fields(strings.TrimPrefix(val, "!"))
-		if len(f) == 0 || strings.Contains(f[0], "=") ||
+		if seen[l] || len(f) == 0 || strings.ContainsAny(f[0], "=(){}$;|&'\"`") || // not a plain program: a shell snippet
 			// a helper named without ! or a path is git-credential-<name>, found in git's own directory
-			strings.HasPrefix(key, "credential.") && !strings.HasPrefix(val, "!") && !strings.Contains(f[0], "/") {
+			strings.HasPrefix(key, "credential.") && !strings.HasPrefix(val, "!") && !strings.Contains(f[0], "/") ||
+			quiet("sh", "-c", `command -v "$1"`, "sh", f[0]) { // builtins count
 			continue
 		}
-		if _, err := exec.LookPath(f[0]); err != nil {
-			key, val := key, val
-			c.problem("git", fmt.Sprintf("~/.gitconfig: %s runs %s, which is not installed", key, f[0]), func() bool {
-				return run("git", "config", "--global", "--fixed-value", "--unset", key, val) == nil
-			})
+		seen[l] = true
+		msg := fmt.Sprintf("~/.gitconfig: %s runs %s, which is not installed", key, f[0])
+		fix := func() bool { return run("git", "config", "--global", "--fixed-value", "--unset-all", key, val) == nil }
+		if sec := strings.TrimSuffix(key, ".process"); sec != key {
+			// The whole driver: its clean and smudge run the same tool, and required makes them fatal.
+			msg += " (the repair removes [filter \"" + strings.TrimPrefix(sec, "filter.") + "\"])"
+			fix = func() bool { return run("git", "config", "--global", "--remove-section", sec) == nil }
 		}
+		c.problem("git", msg, fix)
 	}
 }
 
@@ -531,22 +563,22 @@ func hostLeftovers(c *checker) {
 	for _, rel := range lines(ignored) {
 		p := filepath.Join(home(), rel)
 		// vm keeps its records in ~/.config/dotenv, and the git identity it seeds VMs from may be in ~/.config/git
-		if _, err := os.Lstat(p); err == nil && p != configDir() && rel != ".config/git" {
+		if _, err := os.Lstat(p); err == nil && rel != ".config/dotenv" && rel != ".config/git" && p != configDir() {
 			left = append(left, tilde(p))
 		}
 	}
 	aside := filepath.Join(stateDir(), "removed")
-	c.offer("files", "no longer managed on the Mac", "vm doctor --fix offers to move them aside", left, func(p string) bool {
+	c.offer("files", "no longer managed on the Mac", "vm doctor --fix in a terminal offers to move them aside", left, func(p string) (string, error) {
 		src := filepath.Join(home(), strings.TrimPrefix(p, "~/"))
 		dst := filepath.Join(aside, strings.TrimPrefix(p, "~/"))
 		for i := 2; isSymlink(dst) || exists(dst); i++ {
 			dst = fmt.Sprintf("%s.%d", filepath.Join(aside, strings.TrimPrefix(p, "~/")), i)
 		}
-		if os.MkdirAll(filepath.Dir(dst), 0o700) != nil || os.Rename(src, dst) != nil {
-			return false
+		err := os.MkdirAll(filepath.Dir(dst), 0o700)
+		if err == nil {
+			err = os.Rename(src, dst)
 		}
-		fmt.Printf("            → %s\n", tilde(dst))
-		return true
+		return " → " + tilde(dst), err
 	})
 }
 

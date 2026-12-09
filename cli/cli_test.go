@@ -664,14 +664,14 @@ func TestHostInstall(t *testing.T) {
 	os.MkdirAll(filepath.Join(repo, "home"), 0o755)
 	git("init", "-q")
 	commit(map[string]string{
-		"Brewfile":     "# the old setup\nbrew \"keep\"\nbrew \"old\"\nbrew \"gone\"\ncask \"app\"\n",
+		"Brewfile":     "# the old setup\nbrew \"keep\"\nbrew \"old\"\nbrew \"gone\"\ncask \"app\"\nbrew \"pinned\"\n",
 		"Brewfile.k8s": "tap \"u/t\"\nbrew \"u/t/tool\"\n",
 	})
 	git("rm", "-q", "Brewfile.k8s")
 	commit(map[string]string{"Brewfile": "brew \"keep\"\ncask \"new\"   # added later\n"})
 
 	// installed: what is kept, three of the old setup, and one thing of the owner's own
-	for _, p := range []string{"Cellar/keep", "Cellar/old", "Cellar/tool", "Cellar/mine", "Caskroom/app", "Library/Taps/u/homebrew-t"} {
+	for _, p := range []string{"Cellar/keep", "Cellar/old", "Cellar/pinned", "Cellar/tool", "Cellar/mine", "Caskroom/app", "Library/Taps/u/homebrew-t"} {
 		os.MkdirAll(filepath.Join(hb, p), 0o755)
 	}
 	os.WriteFile(filepath.Join(bin, "brew"), []byte(`#!/bin/sh
@@ -680,9 +680,9 @@ case "$1" in
 --caskroom) echo "`+hb+`/Caskroom" ;;
 --repository) echo "`+hb+`" ;;
 bundle) [ "$2 $3" = "--no-upgrade --file" ] && grep -q new "$4" && mkdir "`+hb+`/Caskroom/new" ;;
-uninstall) if [ "$2" = --cask ]; then rmdir "`+hb+`/Caskroom/$3"; else rmdir "`+hb+`/Cellar/${2##*/}"; fi ;;
+uninstall) [ "$2" = pinned ] && { echo "Error: pinned is pinned" >&2; exit 0; }
+  if [ "$2" = --cask ]; then rmdir "`+hb+`/Caskroom/$3"; else rmdir "`+hb+`/Cellar/${2##*/}"; fi ;;
 untap) rmdir "`+hb+`/Library/Taps/${2%%/*}/homebrew-${2#*/}" ;;
-autoremove) touch "`+hb+`/autoremoved" ;;
 *) exit 1 ;;
 esac
 `), 0o755)
@@ -698,7 +698,7 @@ esac
 	if !strings.Contains(got, "WARN  brew      missing: new  [fixable]") || c.bad != 1 || c.fixable != 1 {
 		t.Errorf("missing: %+v\n%s", c, got)
 	}
-	if !strings.Contains(got, "note  brew      no longer in the Brewfile: app old u/t/tool u/t — ") {
+	if !strings.Contains(got, "note  brew      no longer in the Brewfile: app old pinned u/t/tool u/t — vm doctor --fix in a terminal offers") {
 		t.Errorf("leftovers:\n%s", got)
 	}
 	for _, never := range []string{"mine", "gone", "keep"} {
@@ -716,20 +716,22 @@ esac
 	}
 
 	// --fix in a terminal offers the old ones: each in turn here — remove, keep for good,
-	// not now, remove (the tap, after the formula from it would have gone)
-	answer("e\ny\nn\n\ny\n")
+	// remove (pinned: brew exits 0 and it stays), not now, and the tap, which stays while
+	// its formula is installed
+	answer("e\nyes\nk\ny\n\ny\n")
 	c = &checker{fix: true}
 	got = printed(t, func() { hostBrew(c) })
-	if !strings.Contains(got, "FIXED brew      removed app") || !strings.Contains(got, "FIXED brew      removed u/t") ||
-		isDir(filepath.Join(hb, "Caskroom/app")) || isDir(filepath.Join(hb, "Library/Taps/u/homebrew-t")) ||
-		!isDir(filepath.Join(hb, "Cellar/old")) || !isDir(filepath.Join(hb, "Cellar/tool")) || !exists(filepath.Join(hb, "autoremoved")) || c.done != 2 {
+	if !strings.Contains(got, "FIXED brew      removed app") || !strings.Contains(got, "note  brew      pinned stays: brew said why above") ||
+		!strings.Contains(got, "note  brew      u/t stays: u/t/tool from it is still installed") ||
+		isDir(filepath.Join(hb, "Caskroom/app")) || !isDir(filepath.Join(hb, "Library/Taps/u/homebrew-t")) ||
+		!isDir(filepath.Join(hb, "Cellar/old")) || !isDir(filepath.Join(hb, "Cellar/tool")) || c.done != 1 {
 		t.Errorf("each: %+v\n%s", c, got)
 	}
 	if b, _ := os.ReadFile(keepFile()); string(b) != "old\n" {
 		t.Errorf("keep file: %q", b)
 	}
 	c = &checker{}
-	if got = printed(t, func() { hostBrew(c) }); !strings.Contains(got, "no longer in the Brewfile: u/t/tool — ") {
+	if got = printed(t, func() { hostBrew(c) }); !strings.Contains(got, "no longer in the Brewfile: pinned u/t/tool u/t — ") {
 		t.Errorf("kept ones are not named again, not-now ones are:\n%s", got)
 	}
 	answer("\n") // not now: nothing removed
@@ -737,9 +739,9 @@ esac
 	if printed(t, func() { hostBrew(c) }); !isDir(filepath.Join(hb, "Cellar/tool")) {
 		t.Error("not now removed something")
 	}
-	answer("y\n")
+	answer("y\n") // all: the formula, then its tap
 	c = &checker{fix: true}
-	if got = printed(t, func() { hostBrew(c) }); isDir(filepath.Join(hb, "Cellar/tool")) || c.done != 1 {
+	if got = printed(t, func() { hostBrew(c) }); isDir(filepath.Join(hb, "Cellar/tool")) || isDir(filepath.Join(hb, "Library/Taps/u/homebrew-t")) || c.done != 2 {
 		t.Errorf("all: %+v\n%s", c, got)
 	}
 
@@ -750,25 +752,41 @@ esac
 	os.MkdirAll(filepath.Join(d, ".local/bin"), 0o755)
 	os.Symlink("dotenv-tools", filepath.Join(d, ".local/bin/dx"))
 	c = &checker{}
+	os.Symlink(filepath.Join(d, ".config"), filepath.Join(d, "cfg")) // vm's own config dir, spelled another way
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(d, "cfg"))
 	got = printed(t, func() { hostLeftovers(c) })
 	if !strings.Contains(got, "note  files     no longer managed on the Mac: ~/.config/nvim ~/.local/bin/dx — ") || c.bad != 0 {
 		t.Errorf("left files: %+v\n%s", c, got)
 	}
-	os.MkdirAll(filepath.Join(d, ".local/state/dotenv/removed/.config/nvim"), 0o755) // an earlier one
+	t.Setenv("XDG_CONFIG_HOME", "")
+	aside := filepath.Join(d, ".local/state/dotenv/removed")
+	os.MkdirAll(filepath.Join(aside, ".config/nvim"), 0o755) // an earlier one
+	os.WriteFile(filepath.Join(aside, ".local"), nil, 0o644) // in the way of the other
 	answer("y\n")
 	c = &checker{fix: true}
 	got = printed(t, func() { hostLeftovers(c) })
-	if exists(filepath.Join(d, ".config/nvim")) || isSymlink(filepath.Join(d, ".local/bin/dx")) ||
-		!isDir(filepath.Join(d, ".local/state/dotenv/removed/.config/nvim.2")) ||
-		!isSymlink(filepath.Join(d, ".local/state/dotenv/removed/.local/bin/dx")) || c.done != 2 {
+	if exists(filepath.Join(d, ".config/nvim")) || !isDir(filepath.Join(aside, ".config/nvim.2")) || c.done != 1 ||
+		!strings.Contains(got, "FIXED files     removed ~/.config/nvim → ~/.local/state/dotenv/removed/.config/nvim.2") ||
+		!strings.Contains(got, "note  files     ~/.local/bin/dx stays: mkdir ") {
 		t.Errorf("moved aside: %+v\n%s", c, got)
+	}
+	os.Remove(filepath.Join(aside, ".local"))
+	answer("y\n")
+	c = &checker{fix: true}
+	if got = printed(t, func() { hostLeftovers(c) }); isSymlink(filepath.Join(d, ".local/bin/dx")) || !isSymlink(filepath.Join(aside, ".local/bin/dx")) || c.done != 1 {
+		t.Errorf("moved aside after all: %+v\n%s", c, got)
 	}
 
 	// ~/.gitconfig entries that run a program which is not there
 	os.WriteFile(filepath.Join(d, ".gitconfig"), []byte(`[core]
 	pager = delta
+	pager = delta
 [filter "lfs"]
+	clean = no-such-lfs clean -- %f
 	process = no-such-lfs filter-process
+	required = true
+[credential "https://git.example.com"]
+	helper = "!f() { echo password=x; }; f"
 [credential "https://github.com"]
 	helper =
 	helper = !/no/such/gh auth git-credential
@@ -790,7 +808,8 @@ esac
 	c = &checker{fix: true}
 	got = printed(t, func() { hostGit(c) })
 	helpers, _ := out("git", "config", "--global", "--get-all", "credential.https://github.com.helper")
-	if c.done != 3 || helpers != "" || quiet("git", "config", "--global", "core.pager") || !quiet("git", "config", "--global", "interactive.diffFilter") {
+	if c.done != 3 || helpers != "" || quiet("git", "config", "--global", "--get-all", "core.pager") || quiet("git", "config", "--global", "--get-regexp", `^filter\.lfs\.`) ||
+		!quiet("git", "config", "--global", "interactive.diffFilter") || !quiet("git", "config", "--global", "credential.https://git.example.com.helper") {
 		t.Errorf("git --fix: %+v helpers=%q\n%s", c, helpers, got)
 	}
 	if n, _ := out("git", "config", "--global", "--get-all", "credential.https://github.com.helper"); strings.Count(n, "\n") != 0 {

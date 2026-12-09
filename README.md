@@ -64,10 +64,10 @@ Brewfile, `~/.gitconfig` entries that run a tool that is gone, what an earlier B
 installed and what chezmoi no longer manages there) and then each running VM from inside
 (dotfiles behind, disk, restart needed, failed units, logins not in the store, git
 identity, signing, auth). `--fix` repairs what has one obvious repair and leaves the rest
-as warnings; it exits 1 while anything is left. On the Mac it also asks whether to
-uninstall those old Homebrew packages and move those files aside (into
-`~/.local/state/dotenv/removed`): all, each in turn, or not now; what you keep is listed in
-`~/.config/dotenv/doctor-keep` and not offered again. In a VM the same check is
+as warnings; it exits 1 while anything is left. On the Mac, in a terminal, it also asks
+whether to uninstall those old Homebrew packages and move those files aside (into
+`~/.local/state/dotenv/removed`): all, each in turn, or not now; what you keep for good
+(`k`) is listed in `~/.config/dotenv/doctor-keep` and not offered again. In a VM the same check is
 `dotenv-maint doctor [--fix]`.
 
 **Terminal state.** tmux in a VM saves its sessions, windows, panes, directories and
