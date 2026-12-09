@@ -1,9 +1,9 @@
 {{/* Matched against target paths. chezmoi only stops managing a newly ignored file; it
      does not delete it. `features` always exists (see .chezmoidata.toml). */}}
 
-{{/* Feature-gated configs; older guests may still list the retired devlite, k8s or docker,
-     all part of dev now. */}}
-{{ if not (or (has "dev" .features) (has "devlite" .features) (has "k8s" .features) (has "docker" .features)) }}
+{{/* Feature-gated configs; dev as in the package script (older guests may still list the
+     retired devlite, k8s or docker). */}}
+{{ if not (or (has "dev" .features) (has "k8s" .features) (has "docker" .features) (and (has "devlite" .features) (not (has "vpn" .features)))) }}
 .config/nvim
 .config/gh-dash
 .config/direnv

@@ -707,7 +707,15 @@ func vpnSetup(name string, autostarted bool) {
 		if !autostarted && setAutostart(name, true) != nil {
 			warn("could not enable autostart — try: vm autostart %s", name)
 		}
-		if selfRun(false, "vm", "proxy", "autostart", name) != nil {
+		// Each autostarted proxy takes port 1080 unless told otherwise: one VM gets it.
+		other := false
+		for _, p := range globOr(proxyAgentPlist("*")) {
+			other = other || p != proxyAgentPlist(name)
+		}
+		switch {
+		case other:
+			fmt.Printf("    another VM's proxy already starts with this Mac — keep this one up on a port of its own: vm proxy autostart %s 1081\n", name)
+		case selfRun(true, "vm", "proxy", "autostart", name) != nil:
 			warn("the proxy is not kept up — try: vm proxy autostart %s", name)
 		}
 	}

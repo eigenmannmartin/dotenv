@@ -11,8 +11,9 @@
 set -uo pipefail
 
 {{- /* dev is the editor, k8s and docker; older guests may still list the retired devlite,
-       k8s or docker. Inside a container (this repo's devcontainer) there is no docker. */}}
-{{- $dev := or (has "dev" .features) (has "devlite" .features) (has "k8s" .features) (has "docker" .features) }}
+       k8s or docker (devlite was in every old profile, so a vpn box with it stays lean).
+       Inside a container (this repo's devcontainer) there is no docker. */}}
+{{- $dev := (or (has "dev" .features) (has "k8s" .features) (has "docker" .features) (and (has "devlite" .features) (not (has "vpn" .features)))) }}
 {{- $docker := and $dev (not (or (stat "/.dockerenv") (stat "/run/.containerenv"))) }}
 {{- $vpn := has "vpn" .features }}
 {{- $ai := has "ai" .features }}
@@ -171,7 +172,7 @@ if have apt-get; then
     || echo "WARN: docker apt packages failed to install"
   if have docker && ! id -nG "$(id -un)" | grep -qw docker; then
     $SUDO usermod -aG docker "$(id -un)" \
-      && echo "==> added $(id -un) to the docker group — log out and back in for it to apply"
+      && echo "==> added $(id -un) to the docker group — restart the VM for it to apply (vm stop, vm start)"
   fi
   $SUDO systemctl enable --now docker >/dev/null 2>&1 || true
 {{ end }}

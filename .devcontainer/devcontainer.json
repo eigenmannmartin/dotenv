@@ -1,6 +1,6 @@
 // Devcontainer for this repo, and the template to copy into others: keep the mounts,
 // containerEnv, remoteEnv and setup.sh wiring; swap the image, features and toolchain setup.
-// Run it from a VM with the docker feature:  dx <cmd>   (see cli/dx.go)
+// Run it from a dev or ai VM:  dx <cmd>   (see cli/dx.go)
 {
   "name": "dotenv",
   "image": "mcr.microsoft.com/devcontainers/base:bookworm",

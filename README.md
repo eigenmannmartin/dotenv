@@ -239,7 +239,7 @@ so a barebones container falls back to the original command:
 
 **Prompt** also gains a **transient prompt** (past lines collapse to a `❯`, red on failure), a **right-prompt** (`✓`/`✗` exit code, exec-time when >2s, clock), and a **kube-context guard** (`⎈ ctx:ns` — peach on a remote cluster, teal on local, hidden when none). **`ssh`** auto-uses `kitten ssh` inside kitty so terminfo/colors work on every remote.
 
-Kubernetes — the `k8s` profile:
+Kubernetes — part of the `dev` profile:
 
 | Command | What it does |
 |---|---|
