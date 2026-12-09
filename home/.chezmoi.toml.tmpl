@@ -18,7 +18,7 @@ sourceDir = {{ .chezmoi.sourceDir | dir | quote }}
 {{-     $f := trim . -}}
 {{-     if $f -}}
 {{-       if not (has $f $known) -}}
-{{-         fail (printf "DOTENV_FEATURES: unknown feature %q (known: %s)" $f (join ", " $known)) -}}
+{{-         fail (printf "DOTENV_FEATURES: unknown feature %q (known: core, dev, vpn, ai)" $f) -}}
 {{-       end -}}
 {{-       $parsed = append $parsed $f -}}
 {{-     end -}}
