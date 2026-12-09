@@ -1,6 +1,7 @@
 package main
 
 import (
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -563,5 +564,136 @@ func TestOpAnswer(t *testing.T) {
 	opAnswer("box", []string{"op://Dev/a/b"}, &until)
 	if r := opAnswer("box", []string{"op://Dev/e/f"}, &until); r.Error != "" || asked() != 3 {
 		t.Errorf("10 minutes: %+v, asked %d", r, asked())
+	}
+}
+
+// printed is what f writes to stdout.
+func printed(t *testing.T, f func()) string {
+	t.Helper()
+	old := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = w
+	f()
+	os.Stdout = old
+	w.Close()
+	b, _ := io.ReadAll(r)
+	return string(b)
+}
+
+// The Mac's install check, with stand-ins for brew and chezmoi and a real git history.
+func TestHostInstall(t *testing.T) {
+	d, bin := t.TempDir(), t.TempDir()
+	repo, hb := filepath.Join(d, "repo"), filepath.Join(d, "hb")
+	t.Setenv("HOME", d)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	git := func(a ...string) {
+		t.Helper()
+		if b, err := exec.Command("git", append([]string{"-C", repo, "-c", "user.name=t", "-c", "user.email=t@t"}, a...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", a, err, b)
+		}
+	}
+	commit := func(files map[string]string) {
+		t.Helper()
+		for name, content := range files {
+			os.WriteFile(filepath.Join(repo, name), []byte(content), 0o644)
+		}
+		git("add", "-A")
+		git("commit", "-q", "-m", "x")
+	}
+	os.MkdirAll(filepath.Join(repo, "home"), 0o755)
+	git("init", "-q")
+	commit(map[string]string{
+		"Brewfile":     "# the old setup\nbrew \"keep\"\nbrew \"old\"\nbrew \"gone\"\ncask \"app\"\n",
+		"Brewfile.k8s": "tap \"u/t\"\nbrew \"u/t/tool\"\n",
+	})
+	git("rm", "-q", "Brewfile.k8s")
+	commit(map[string]string{"Brewfile": "brew \"keep\"\ncask \"new\"   # added later\n"})
+
+	// installed: what is kept, three of the old setup, and one thing of the owner's own
+	for _, p := range []string{"Cellar/keep", "Cellar/old", "Cellar/tool", "Cellar/mine", "Caskroom/app", "Library/Taps/u/homebrew-t"} {
+		os.MkdirAll(filepath.Join(hb, p), 0o755)
+	}
+	os.WriteFile(filepath.Join(bin, "brew"), []byte(`#!/bin/sh
+case "$1" in
+--cellar) echo "`+hb+`/Cellar" ;;
+--caskroom) echo "`+hb+`/Caskroom" ;;
+--repository) echo "`+hb+`" ;;
+bundle) [ "$2 $3" = "--no-upgrade --file" ] && grep -q new "$4" && mkdir "`+hb+`/Caskroom/new" ;;
+*) exit 1 ;;
+esac
+`), 0o755)
+	os.WriteFile(filepath.Join(bin, "chezmoi"), []byte(`#!/bin/sh
+case "$1" in
+source-path) echo "`+repo+`/home" ;;
+ignored) printf '%s\n' .config/nvim .config/dotenv .config/git .local/bin/dx .local/bin/pbcopy ;;
+esac
+`), 0o755)
+
+	c := &checker{}
+	got := printed(t, func() { hostBrew(c) })
+	if !strings.Contains(got, "WARN  brew      missing: new  [fixable]") || c.bad != 1 || c.fixable != 1 {
+		t.Errorf("missing: %+v\n%s", c, got)
+	}
+	if !strings.Contains(got, "note  brew      no longer in the Brewfile: app old u/t u/t/tool — ") {
+		t.Errorf("leftovers:\n%s", got)
+	}
+	for _, never := range []string{"mine", "gone", "keep"} {
+		if strings.Contains(got, never) {
+			t.Errorf("%s should not be named:\n%s", never, got)
+		}
+	}
+	c = &checker{fix: true}
+	if got = printed(t, func() { hostBrew(c) }); !strings.Contains(got, "FIXED brew") || !isDir(filepath.Join(hb, "Cellar/old")) {
+		t.Errorf("--fix installs what is missing and removes nothing: %+v\n%s", c, got)
+	}
+	c = &checker{}
+	if got = printed(t, func() { hostBrew(c) }); !strings.Contains(got, "ok    brew") || c.bad != 0 {
+		t.Errorf("after the repair: %+v\n%s", c, got)
+	}
+
+	// left by an earlier apply: a directory, vm's own config directory, a dangling link
+	os.MkdirAll(filepath.Join(d, ".config/nvim"), 0o755)
+	os.MkdirAll(filepath.Join(d, ".config/dotenv/vms"), 0o755)
+	os.MkdirAll(filepath.Join(d, ".config/git"), 0o755)
+	os.MkdirAll(filepath.Join(d, ".local/bin"), 0o755)
+	os.Symlink("dotenv-tools", filepath.Join(d, ".local/bin/dx"))
+	got = printed(t, func() { hostLeftovers(c) })
+	if !strings.Contains(got, "note  files     no longer managed on the Mac: ~/.config/nvim ~/.local/bin/dx — ") || c.bad != 0 {
+		t.Errorf("left files: %+v\n%s", c, got)
+	}
+
+	// ~/.gitconfig entries that run a program which is not there
+	os.WriteFile(filepath.Join(d, ".gitconfig"), []byte(`[core]
+	pager = delta
+[filter "lfs"]
+	process = no-such-lfs filter-process
+[credential "https://github.com"]
+	helper =
+	helper = !/no/such/gh auth git-credential
+[credential]
+	helper = osxkeychain
+[interactive]
+	diffFilter = cat
+`), 0o644)
+	c = &checker{}
+	got = printed(t, func() { hostGit(c) })
+	for _, want := range []string{"core.pager runs delta", "filter.lfs.process runs no-such-lfs", "credential.https://github.com.helper runs /no/such/gh"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("git: want %q in\n%s", want, got)
+		}
+	}
+	if c.bad != 3 || strings.Contains(got, "osxkeychain") || strings.Contains(got, "cat") {
+		t.Errorf("git: %+v\n%s", c, got)
+	}
+
+	// no checkout (or no Homebrew): said, and nothing is compared
+	os.WriteFile(filepath.Join(bin, "chezmoi"), []byte("#!/bin/sh\nexit 1\n"), 0o755)
+	c = &checker{}
+	if got = printed(t, func() { hostBrew(c) }); !strings.Contains(got, "WARN  brew      not checked") || c.bad != 1 {
+		t.Errorf("no checkout: %+v\n%s", c, got)
 	}
 }

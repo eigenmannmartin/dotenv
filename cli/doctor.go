@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -232,6 +233,11 @@ func vmDoctor(args []string) {
 	} else {
 		c.warn("template", tilde(tpl)+" is missing — chezmoi apply")
 	}
+	if runtime.GOOS == "darwin" {
+		hostBrew(c)
+		hostGit(c)
+		hostLeftovers(c)
+	}
 	var mem int64
 	for _, v := range vms {
 		if v.Status == "Running" {
@@ -311,6 +317,92 @@ func vmDoctor(args []string) {
 	}
 	if c.bad > 0 || len(sick) > 0 {
 		os.Exit(1)
+	}
+}
+
+var brewEntry = regexp.MustCompile(`(?m)^\+?(brew|cask|tap) "([^"]+)"`)
+
+// hostBrew holds Homebrew against the Brewfile: what it lists and is not installed, and
+// what an earlier commit listed, this one dropped and the Mac still has. The first is
+// repaired; the second is only named, because what goes is the owner's call.
+func hostBrew(c *checker) {
+	repo := repoDir()
+	brewfile := filepath.Join(repo, "Brewfile")
+	now, err := os.ReadFile(brewfile)
+	dir := map[string]string{}
+	for kind, q := range map[string]string{"brew": "--cellar", "cask": "--caskroom", "tap": "--repository"} {
+		dir[kind], _ = out("brew", q)
+	}
+	if repo == "" || err != nil || dir["brew"] == "" {
+		c.warn("brew", "not checked — needs Homebrew (https://brew.sh) and the chezmoi checkout (install.sh)")
+		return
+	}
+	has := func(kind, name string) bool {
+		if kind == "tap" {
+			return isDir(filepath.Join(dir[kind], "Library/Taps", strings.Replace(name, "/", "/homebrew-", 1)))
+		}
+		return isDir(filepath.Join(dir[kind], filepath.Base(name)))
+	}
+	past, _ := out("git", "-C", repo, "log", "--no-color", "--format=", "-p", "--", "Brewfile*")
+	seen := map[string]bool{}
+	var missing, old []string
+	for _, m := range brewEntry.FindAllStringSubmatch(string(now)+"\n"+past, -1) {
+		listed := m[0][0] != '+' // the Brewfile itself comes first; a line of the log has the +
+		switch {
+		case seen[m[2]]:
+		case listed && !has(m[1], m[2]):
+			missing = append(missing, m[2])
+		case !listed && has(m[1], m[2]):
+			old = append(old, m[2])
+		}
+		seen[m[2]] = true
+	}
+	sort.Strings(old)
+	if len(missing) > 0 {
+		c.problem("brew", "missing: "+strings.Join(missing, " "), func() bool {
+			return run("brew", "bundle", "--no-upgrade", "--file", brewfile) == nil
+		})
+	} else {
+		c.ok("brew", "all of the Brewfile is installed")
+	}
+	if len(old) > 0 {
+		c.line("note", "brew", "no longer in the Brewfile: "+strings.Join(old, " ")+
+			" — brew uninstall (a user/repo: brew untap) what you do not use yourself")
+	}
+}
+
+// hostGit warns about ~/.gitconfig entries that run a program which is not installed, such
+// as the delta pager the old setup configured: git fails on them.
+func hostGit(c *checker) {
+	set, _ := out("git", "config", "--global", "--get-regexp", `^(core\.pager|interactive\.difffilter|filter\..*\.process|credential\..*\.helper)$`)
+	for _, l := range strings.Split(set, "\n") {
+		key, val, _ := strings.Cut(l, " ")
+		f := strings.Fields(strings.TrimPrefix(val, "!"))
+		if len(f) == 0 || strings.Contains(f[0], "=") ||
+			// a helper named without ! or a path is git-credential-<name>, found in git's own directory
+			strings.HasPrefix(key, "credential.") && !strings.HasPrefix(val, "!") && !strings.Contains(f[0], "/") {
+			continue
+		}
+		if _, err := exec.LookPath(f[0]); err != nil {
+			c.warn("git", fmt.Sprintf("~/.gitconfig: %s runs %s, which is not installed — git config --global --unset %s", key, f[0], key))
+		}
+	}
+}
+
+// hostLeftovers names what chezmoi ignores on the Mac and an earlier apply left there.
+func hostLeftovers(c *checker) {
+	ignored, _ := out("chezmoi", "ignored")
+	var left []string
+	for _, rel := range lines(ignored) {
+		p := filepath.Join(home(), rel)
+		// vm keeps its records in ~/.config/dotenv, and the git identity it seeds VMs from may be in ~/.config/git
+		if _, err := os.Lstat(p); err == nil && p != configDir() && rel != ".config/git" {
+			left = append(left, tilde(p))
+		}
+	}
+	if len(left) > 0 {
+		c.line("note", "files", "no longer managed on the Mac: "+strings.Join(left, " ")+
+			" — chezmoi leaves them; delete what you do not use")
 	}
 }
 
