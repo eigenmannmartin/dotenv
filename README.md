@@ -243,8 +243,8 @@ comes from `docker`):
 **atuin sync** — shell history syncs to a self-hosted server on the home network.
 Set `sync_address` in [`atuin/config.toml`](home/dot_config/atuin/config.toml), then
 `secrets login atuin` (see [Secrets](#secrets-1password)) — or by hand,
-`atuin login -u <user> -k <key>` + `atuin sync`. One history everywhere; the login
-itself survives VM rebuilds via [`dotenv-persist`](#logins-and-isolation).
+`atuin login -u <user> -k <key>` + `atuin sync`. One history everywhere; log a new or
+rebuilt VM in again with `secrets login atuin` (atuin keeps the login in its database).
 
 ## Backlog.md boards
 

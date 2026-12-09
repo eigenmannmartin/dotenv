@@ -166,17 +166,9 @@ func loginAtuin(refs []secretRef) {
 			die("atuin: 1Password returned nothing for %s", ref)
 		}
 	}
-	// The session file is what "logged in" actually means, and it is the artifact
-	// dotenv-persist keeps.
-	data := os.Getenv("ATUIN_DATA_DIR")
-	if data == "" {
-		data = filepath.Join(home(), ".local/share/atuin")
-	}
-	if fi, err := os.Stat(filepath.Join(data, "session")); err == nil && fi.Size() > 0 {
-		fmt.Println("  atuin already logged in — syncing")
-	} else if run("atuin", "login", "-u", vals[0], "-p", vals[1], "-k", vals[2]) != nil {
-		// -p puts the password on argv for the duration of the call; atuin reads it
-		// from the tty otherwise, which cannot be piped. One command, in your own VM.
+	// -p puts the password on argv for the duration of the call; atuin reads it from
+	// the tty otherwise, which cannot be piped. Logged in already: atuin says so, exit 0.
+	if run("atuin", "login", "-u", vals[0], "-p", vals[1], "-k", vals[2]) != nil {
 		die("atuin login failed")
 	}
 	_ = run("atuin", "sync")

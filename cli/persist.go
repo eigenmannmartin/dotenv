@@ -24,8 +24,6 @@ next run captures it again. The newer copy wins, the other is kept as .dotenv-ba
 // Relative to $HOME; a trailing / links the whole directory. Credential FILES only:
 // op refuses a symlinked config dir, and SQLite (atuin history.db) corrupts on a mount.
 var defaultPersistPaths = []string{
-	".local/share/atuin/key",
-	".local/share/atuin/session",
 	".config/gh/hosts.yml",
 	".config/git/identity",
 	".config/dotenv/op-service-account-token",

@@ -309,8 +309,7 @@ if ! have kubectl; then
 fi
 
 # helm — the same story as kubectl: its GitHub releases carry no assets (the tarballs
-# live on get.helm.sh), and the binary sits under a linux-<arch>/ directory inside
-# the archive, which gh_release_install's top-level extract would miss.
+# live on get.helm.sh).
 if ! have helm; then
   echo "==> installing helm"
   _hver="$(curl -fsSL https://get.helm.sh/helm-latest-version)"

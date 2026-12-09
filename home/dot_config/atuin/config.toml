@@ -5,10 +5,9 @@ sync_frequency = "5m"
 sync_address = "https://atuin.home.eigenmann.tech"
 
 style = "compact"
-inline_height = 25
 
 [sync]
 records = true   # v2 sync protocol
 
 [tmux]
-enabled = true   # Ctrl-R opens in a popup when inside tmux
+enabled = true

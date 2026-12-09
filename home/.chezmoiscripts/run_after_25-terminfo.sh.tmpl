@@ -73,7 +73,7 @@ ensure_terminfo xterm-kitty
 
 # The TERM guard has to reach BOTH shells. ~/.zshrc sources it directly (chezmoi
 # manages that file); ~/.bashrc is NOT chezmoi-managed — it's Ubuntu's stock file,
-# and other installers (atuin) already append to it — so wire it in idempotently.
+# and other installers append to it — so wire it in idempotently.
 _guard="$HOME/.config/dotenv/term-guard.sh"
 _mark="# dotenv: term-guard"
 if [ -f "$HOME/.bashrc" ] && ! grep -qF "$_mark" "$HOME/.bashrc"; then
