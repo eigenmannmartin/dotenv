@@ -7,12 +7,7 @@
 #   2. Otherwise, or if that is not listening, give it to the terminal you are
 #      looking at: an OSC 8 hyperlink (cmd+click in kitty) plus OSC 52 to the clipboard.
 # xdg-open, gh, python's webbrowser and friends all honour $BROWSER (dot_zshrc).
-#
-# --mac-only: step 1 alone — no terminal fallback, and the exit status says whether
-# the Mac took every URL (`code` uses it to fall back to the browser editor).
-mac_only=
-[ "${1:-}" = --mac-only ] && { mac_only=1; shift; }
-[ "$#" -gt 0 ] || { echo "usage: open-url [--mac-only] URL..." >&2; exit 2; }
+[ "$#" -gt 0 ] || { echo "usage: open-url URL..." >&2; exit 2; }
 port={{ .urlOpenerPort }}
 out=/dev/tty
 ( : >"$out" ) 2>/dev/null || out=/dev/stderr
@@ -29,14 +24,11 @@ send_to_mac() {
     [ "$reply" = ok ]' _ "$port" "$1" 2>/dev/null
 }
 
-rc=0
 for url in "$@"; do
   case "$url" in
-    http://*|https://*|vscode://vscode-remote/*) send_to_mac "$url" && { echo "opened on the Mac: $url" >"$out"; continue; } ;;
+    http://*|https://*) send_to_mac "$url" && { echo "opened on the Mac: $url" >"$out"; continue; } ;;
   esac
-  [ -n "$mac_only" ] && { rc=1; continue; }
   printf '\033]8;;%s\033\\%s\033]8;;\033\\  (cmd+click to open, copied)\n' "$url" "$url" >"$out"
   printf '%s' "$url" | "$(dirname "$0")/osc52-copy"
 done
-exit "$rc"
 {{ end -}}

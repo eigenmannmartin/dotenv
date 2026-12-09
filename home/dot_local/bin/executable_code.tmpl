@@ -1,39 +1,25 @@
 {{ if ne .chezmoi.os "darwin" -}}
 #!/usr/bin/env bash
-# code [path…] — VS Code for a Lima VM, WSL-style: the editor's backend (terminal,
-# language servers, extensions) runs HERE, and the Mac shows the UI.
+# code [path…] — VS Code for a headless VM, WSL-style: the editor's backend (terminal,
+# language servers, extensions) runs HERE, and the Mac shows the UI in its browser,
+# handed over by open-url. No SSH: the VM gets a browser tab on the Mac, nothing more.
 #
-#   1. The VS Code app on the Mac, over Remote-SSH (host lima-<name>): a vscode-remote
-#      link handed over by `open-url --mac-only`. The Mac's url-opener opens it only for
-#      a VM that shares the Mac's agent — over Remote-SSH the remote can run code on the
-#      Mac, so an isolated ai VM is refused there, not here.
-#   2. Refused (an isolated VM, no url-opener) or CODE_WEB=1: the editor in the Mac's
-#      browser, which gives the VM nothing on the Mac but a tab. openvscode-server
-#      (gitpod-io/openvscode-server), downloaded on first use into
-#      ~/.local/share/openvscode-server and started on demand on the VM's loopback,
-#      which Lima forwards to the Mac's 127.0.0.1. One port per VM (from the hostname),
-#      so VMs never clash and each gets its own browser storage; a connection token
-#      keeps out everything else on the Mac. Extensions come from Open VSX.
+# The backend is openvscode-server (gitpod-io/openvscode-server), downloaded on first
+# use into ~/.local/share/openvscode-server and started on demand on the VM's
+# loopback, which Lima forwards to the Mac's 127.0.0.1. One port per VM (from the
+# hostname), so VMs never clash and each gets its own browser storage; a connection
+# token keeps out everything else on the Mac. Extensions come from Open VSX.
 #
 #   code             this directory
-#   code DIR         DIR as a folder (a window of its own)
-#   code FILE        FILE in an editor (browser: with its directory as the folder)
+#   code DIR         DIR as a folder
+#   code FILE        FILE in an editor, with its directory as the folder
 #   code X.code-workspace
 #
-# In the editor's own terminal, its built-in CLI takes over (opens in that window).
+# In the editor's own terminal, the server's CLI takes over (opens in that window).
 set -euo pipefail
 
-# Inside the integrated terminal: defer to the server's own CLI — Remote-SSH's
-# (~/.vscode-server) or openvscode-server's. They put it first on PATH, but a shell
-# rc that prepends ~/.local/bin would put us back in front.
-if [ -n "${VSCODE_IPC_HOOK_CLI:-}" ]; then
-  self=$(realpath -- "$0")
-  while IFS= read -r cli; do
-    [ "$(realpath -- "$cli")" = "$self" ] || exec "$cli" "$@"
-  done < <(type -ap code)
-  cli="$HOME/.local/share/openvscode-server/current/bin/remote-cli/openvscode-server"
-  [ -x "$cli" ] && exec "$cli" "$@"
-fi
+cli="$HOME/.local/share/openvscode-server/current/bin/remote-cli/openvscode-server"
+[ -n "${VSCODE_IPC_HOOK_CLI:-}" ] && [ -x "$cli" ] && exec "$cli" "$@"
 
 for a in "$@"; do
   case $a in -*) echo "code: options are not supported here: $a" >&2; exit 2 ;; esac
@@ -50,24 +36,6 @@ urlenc() {  # percent-encode everything but unreserved characters and '/'
   printf '%s' "$out"
 }
 
-# 1. The VS Code app on the Mac, over Remote-SSH.
-host=$(hostname -s)
-if [ -z "${CODE_WEB:-}" ] && [[ $host == lima-* ]]; then
-  links=()
-  for p in "$@"; do
-    abs=$(realpath -m -- "$p")
-    link="vscode://vscode-remote/ssh-remote+$host$(urlenc "$abs")"
-    # VS Code opens a remote link as a folder unless it ends in :<line>.
-    if [ -d "$abs" ]; then link+="?windowId=_blank"          # a window of its own
-    elif [[ $abs != *.code-workspace ]]; then link+=":1"     # an editor; a new file saves there
-    fi
-    links+=("$link")
-  done
-  "$open_url" --mac-only "${links[@]}" && exit 0
-  echo "code: the Mac did not open VS Code (it does only for VMs that share its agent) — using the browser editor" >&2
-fi
-
-# 2. The editor in the Mac's browser.
 base="$HOME/.local/share/openvscode-server"
 state="$HOME/.local/state/openvscode-server"
 token_file="$HOME/.config/openvscode-server/token"

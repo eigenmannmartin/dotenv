@@ -2,21 +2,22 @@
 #!/bin/bash
 # url-opener — the Mac end of `open-url`. launchd runs one copy per connection
 # (inetd mode, see ~/Library/LaunchAgents/dev.dotenv.url-opener.plist) with the
-# socket as stdin/stdout: read one URL, `open` it in the default browser, answer ok.
+# socket as stdin/stdout: read one URL, open it in a browser, answer ok.
 #
 # The listener is on 127.0.0.1 only; Lima guests get there via host.lima.internal.
-# Anything that can reach it can open a web page, or a VS Code window on a Lima VM
-# (`code` in a VM), nothing more: only those URLs, without whitespace or control
-# characters, are accepted, so no file://, no other app schemes, and nothing `open`
-# could read as an option. VS Code only on a VM that shares your agent (Lima writes
-# ForwardAgent only for those), never an isolated one: over Remote-SSH, the remote
-# can run code here.
+# Anything that can reach it can open a web page, nothing more: only http(s) URLs
+# without whitespace or control characters are accepted, so no file://, no app
+# schemes, and nothing `open` could read as an option.
+#
+# Finicky (Brewfile, ~/.finicky.js) gets the link when it is installed, so its
+# browser/profile rules apply to a VM's links even before it is the default browser.
 IFS= read -r -t 5 url || exit 0
 url="${url%$'\r'}"
-if [[ "$url" =~ ^(https?://|vscode://vscode-remote/ssh-remote\+lima-([A-Za-z0-9_-]+)/)[^[:space:][:cntrl:]]*$ ]] &&
-  { [ -z "${BASH_REMATCH[2]}" ] ||
-    grep -qx '  ForwardAgent yes' "{{ env "LIMA_HOME" | default (joinPath .chezmoi.homeDir ".lima") }}/${BASH_REMATCH[2]}/ssh.config" 2>/dev/null; } &&
-  /usr/bin/open "$url" >/dev/null 2>&1; then
+app=()
+for f in /Applications/Finicky.app "$HOME/Applications/Finicky.app"; do
+  [ -d "$f" ] && { app=(-a "$f"); break; }
+done
+if [[ "$url" =~ ^https?://[^[:space:][:cntrl:]]+$ ]] && /usr/bin/open "${app[@]}" "$url" >/dev/null 2>&1; then
   echo ok
 else
   echo "refused"
