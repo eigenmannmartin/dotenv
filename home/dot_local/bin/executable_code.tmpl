@@ -1,23 +1,138 @@
 {{ if ne .chezmoi.os "darwin" -}}
-#!/bin/sh
-# code [path…] — open a path of this VM in VS Code on the Mac, connected to the VM over
-# Remote-SSH (host lima-<name>), through the Mac's url-opener like open-url. Inside VS
-# Code's own terminal its `code` comes first on PATH.
-{{ if has "ai" .features -}}
-echo "code: not from an isolated ai VM — over Remote-SSH it could run code on the Mac" >&2
-exit 1
-{{ end -}}
-name=$(hostname -s)
-case "$name" in lima-*) ;; *) echo "code: not in a Lima VM ($name)" >&2; exit 1 ;; esac
+#!/usr/bin/env bash
+# code [path…] — VS Code for a Lima VM, WSL-style: the editor's backend (terminal,
+# language servers, extensions) runs HERE, and the Mac shows the UI.
+#
+#   1. The VS Code app on the Mac, over Remote-SSH (host lima-<name>): a vscode-remote
+#      link handed over by `open-url --mac-only`. The Mac's url-opener opens it only for
+#      a VM that shares the Mac's agent — over Remote-SSH the remote can run code on the
+#      Mac, so an isolated ai VM is refused there, not here.
+#   2. Refused (an isolated VM, no url-opener) or CODE_WEB=1: the editor in the Mac's
+#      browser, which gives the VM nothing on the Mac but a tab. openvscode-server
+#      (gitpod-io/openvscode-server), downloaded on first use into
+#      ~/.local/share/openvscode-server and started on demand on the VM's loopback,
+#      which Lima forwards to the Mac's 127.0.0.1. One port per VM (from the hostname),
+#      so VMs never clash and each gets its own browser storage; a connection token
+#      keeps out everything else on the Mac. Extensions come from Open VSX.
+#
+#   code             this directory
+#   code DIR         DIR as a folder (a window of its own)
+#   code FILE        FILE in an editor (browser: with its directory as the folder)
+#   code X.code-workspace
+#
+# In the editor's own terminal, its built-in CLI takes over (opens in that window).
+set -euo pipefail
+
+# Inside the integrated terminal: defer to the server's own CLI — Remote-SSH's
+# (~/.vscode-server) or openvscode-server's. They put it first on PATH, but a shell
+# rc that prepends ~/.local/bin would put us back in front.
+if [ -n "${VSCODE_IPC_HOOK_CLI:-}" ]; then
+  self=$(realpath -- "$0")
+  while IFS= read -r cli; do
+    [ "$(realpath -- "$cli")" = "$self" ] || exec "$cli" "$@"
+  done < <(type -ap code)
+  cli="$HOME/.local/share/openvscode-server/current/bin/remote-cli/openvscode-server"
+  [ -x "$cli" ] && exec "$cli" "$@"
+fi
+
+for a in "$@"; do
+  case $a in -*) echo "code: options are not supported here: $a" >&2; exit 2 ;; esac
+done
 [ "$#" -gt 0 ] || set -- .
-for p in "$@"; do
-  case $p in -*) echo "code: options are not supported here: $p" >&2; exit 2 ;; esac
-  abs=$(realpath -m -- "$p") || exit 1
-  enc=$(printf '%s' "$abs" | sed 's/%/%25/g; s/ /%20/g; s/#/%23/g; s/?/%3F/g')
-  # VS Code opens a remote link as a folder unless it ends in :<line>.
-  if [ -d "$abs" ]; then enc="$enc?windowId=_blank"   # a window of its own
-  else case $abs in *.code-workspace) ;; *) enc="$enc:1" ;; esac   # an editor; a new file saves there
+open_url="$(dirname "$0")/open-url"
+
+urlenc() {  # percent-encode everything but unreserved characters and '/'
+  local LC_ALL=C s=$1 out= c i
+  for (( i = 0; i < ${#s}; i++ )); do
+    c=${s:i:1}
+    case $c in [A-Za-z0-9._~/-]) out+=$c ;; *) printf -v c '%%%02X' "'$c"; out+=$c ;; esac
+  done
+  printf '%s' "$out"
+}
+
+# 1. The VS Code app on the Mac, over Remote-SSH.
+host=$(hostname -s)
+if [ -z "${CODE_WEB:-}" ] && [[ $host == lima-* ]]; then
+  links=()
+  for p in "$@"; do
+    abs=$(realpath -m -- "$p")
+    link="vscode://vscode-remote/ssh-remote+$host$(urlenc "$abs")"
+    # VS Code opens a remote link as a folder unless it ends in :<line>.
+    if [ -d "$abs" ]; then link+="?windowId=_blank"          # a window of its own
+    elif [[ $abs != *.code-workspace ]]; then link+=":1"     # an editor; a new file saves there
+    fi
+    links+=("$link")
+  done
+  "$open_url" --mac-only "${links[@]}" && exit 0
+  echo "code: the Mac did not open VS Code (it does only for VMs that share its agent) — using the browser editor" >&2
+fi
+
+# 2. The editor in the Mac's browser.
+base="$HOME/.local/share/openvscode-server"
+state="$HOME/.local/state/openvscode-server"
+token_file="$HOME/.config/openvscode-server/token"
+mkdir -p "$base" "$state" "$(dirname "$token_file")"
+
+# A per-VM port in 20000-29999, stable across restarts.
+port=$(( 20000 + $(hostname -s | cksum | cut -d' ' -f1) % 10000 ))
+
+install_server() {
+  local arch tag url tmp
+  case $(uname -m) in
+    x86_64) arch=x64 ;; aarch64|arm64) arch=arm64 ;; armv7l) arch=armhf ;;
+    *) echo "code: unsupported architecture $(uname -m)" >&2; return 1 ;;
+  esac
+  echo "code: installing openvscode-server (first run)…" >&2
+  tag=$(curl -fsSL https://api.github.com/repos/gitpod-io/openvscode-server/releases/latest \
+        | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n1)
+  [ -n "$tag" ] || { echo "code: could not resolve the latest release (api.github.com rate limit?)" >&2; return 1; }
+  url="https://github.com/gitpod-io/openvscode-server/releases/download/$tag/$tag-linux-$arch.tar.gz"
+  tmp=$(mktemp -d "$base/.dl.XXXXXX")
+  if ! curl -fsSL "$url" | tar -xz -C "$tmp"; then
+    rm -rf "$tmp"; echo "code: download failed: $url" >&2; return 1
   fi
-  "$(dirname "$0")/open-url" "vscode://vscode-remote/ssh-remote+$name$enc"
+  rm -rf "${base:?}/$tag"
+  mv "$tmp/$tag-linux-$arch" "$base/$tag"
+  rm -rf "$tmp"
+  ln -sfn "$tag" "$base/current"
+}
+
+[ -x "$base/current/bin/openvscode-server" ] || install_server
+
+if [ ! -s "$token_file" ]; then
+  ( umask 077; head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$token_file" )
+fi
+token=$(cat "$token_file")
+
+up() { curl -fsS -o /dev/null --max-time 1 "http://127.0.0.1:$port/version" 2>/dev/null; }
+
+if ! up; then
+  setsid nohup "$base/current/bin/openvscode-server" \
+    --host 127.0.0.1 --port "$port" \
+    --connection-token-file "$token_file" \
+    --telemetry-level off \
+    --accept-server-license-terms \
+    >"$state/server.log" 2>&1 </dev/null &
+  for _ in $(seq 50); do up && break; sleep 0.2; done
+  up || { echo "code: server did not start; see $state/server.log" >&2; exit 1; }
+  # Lima notices a new listening port within a couple of seconds; give it that long
+  # before the Mac's browser asks for it.
+  sleep 3
+fi
+
+origin="http://localhost:$port"
+for p in "$@"; do
+  abs=$(realpath -m -- "$p")
+  if [ -d "$abs" ]; then
+    q="folder=$(urlenc "$abs")"
+  elif [[ $abs == *.code-workspace ]]; then
+    q="workspace=$(urlenc "$abs")"
+  else
+    # A file (existing or new): its directory as the folder, the file in an editor.
+    # The payload's openFile is read by the web workbench (filesToOpenOrCreate).
+    payload="[[\"openFile\",\"vscode-remote://localhost:$port$abs\"]]"
+    q="folder=$(urlenc "$(dirname "$abs")")&payload=$(urlenc "$payload")"
+  fi
+  "$open_url" "$origin/?tkn=$token&$q"
 done
 {{ end -}}

@@ -39,9 +39,12 @@ Tab completes `vm`'s commands, options, profiles and VM names (zsh, on the Mac).
 Code on the Mac, connected to the VM over Remote-SSH: a folder in a window of its own, a
 file in an editor; the editor's terminal and extensions run in the VM. `chezmoi apply`
 adds one `Include` line for Lima's ssh configs to the top of `~/.ssh/config`; VS Code
-offers to install Remote-SSH the first time. Not from an ai VM: over Remote-SSH the
-remote can run code on the Mac. Like `vm shell`, it rides Lima's connection, so signing
-and pushing from VS Code use the agent of whatever started the VM.
+offers to install Remote-SSH the first time. Only for a VM that shares the Mac's agent:
+over Remote-SSH the remote can run code on the Mac. An isolated ai VM gets the editor in
+the Mac's browser instead (openvscode-server in the VM, behind a token; `CODE_WEB=1`
+asks for it anywhere), which gives the VM nothing on the Mac but a tab. Like `vm
+shell`, Remote-SSH rides Lima's connection, so signing and pushing from VS Code use the
+agent of whatever started the VM.
 
 | Profile | Adds | cpu / GiB RAM / GiB disk |
 |---|---|---|
