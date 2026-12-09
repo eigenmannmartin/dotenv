@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# dotenv: build dotenv-tools — the one binary behind vm, dx, secrets, git-signing,
+# dotenv-persist and dotenv-maint (chezmoi symlinks those names to it) — from cli/.
+#
+# Numbered 10: the package script and 40-persist-logins call it. Re-runs when the
+# source changes — the next line hashes the files in cli/ (no git needed to render it).
+{{- $cli := joinPath (.chezmoi.sourceDir | dir) "cli" }}
+{{- $sums := "" }}
+{{- range glob (joinPath $cli "**") }}{{ $st := stat . }}{{ if and $st (eq $st.type "file") }}{{ $sums = print $sums (include . | sha256sum) }}{{ end }}{{ end }}
+# cli: {{ $sums | sha256sum }}
+set -u
+
+BIN="$HOME/.local/bin/dotenv-tools"
+SRC="{{ $cli }}"
+VER="$(git -C "$SRC" rev-parse --short HEAD 2>/dev/null || echo src)"
+mkdir -p "$(dirname "$BIN")"
+
+# The Mac has no Go and should not need one: cross-compile in a throwaway Lima VM with
+# no mounts, and delete it again. cli/build.sh fetches the toolchain inside it.
+build_in_vm() {
+  command -v limactl >/dev/null 2>&1 || brew install lima || return 1
+  local vm=dotenv-build tmp rc=1
+  tmp="$(mktemp -d)"
+  printf 'base: template://_images/ubuntu\nplain: true\n' > "$tmp/$vm.yaml"
+  COPYFILE_DISABLE=1 tar -C "$(dirname "$SRC")" -cf "$tmp/cli.tar" cli
+  limactl delete --force "$vm" >/dev/null 2>&1
+  echo "==> dotenv-tools: building in a throwaway VM ($vm)"
+  if limactl start --tty=false --name="$vm" --cpus=2 --memory=2 --disk=10 "$tmp/$vm.yaml" \
+     && limactl copy "$tmp/cli.tar" "$vm:/tmp/cli.tar" \
+     && limactl shell --workdir /tmp "$vm" tar -xf cli.tar \
+     && limactl shell --workdir /tmp "$vm" env "DOTENV_TOOLS_VERSION=$VER" \
+          sh cli/build.sh /tmp/dotenv-tools darwin "{{ .chezmoi.arch }}" \
+     && limactl copy "$vm:/tmp/dotenv-tools" "$BIN.new"; then
+    rc=0
+  fi
+  limactl delete --force "$vm" >/dev/null 2>&1
+  rm -r "$tmp"
+  return $rc
+}
+
+build() {
+{{- if eq .chezmoi.os "darwin" }}
+  { command -v go >/dev/null 2>&1 && sh "$SRC/build.sh" "$BIN.new"; } || build_in_vm
+{{- else }}
+  sh "$SRC/build.sh" "$BIN.new"
+{{- end }}
+}
+if build && [ -s "$BIN.new" ]; then
+  chmod +x "$BIN.new"
+  mv -f "$BIN.new" "$BIN"
+  echo "==> dotenv-tools: built from $SRC ($VER)"
+else
+  rm -f "$BIN.new"
+  echo "ERROR: could not build dotenv-tools — vm, dx, secrets, git-signing, dotenv-persist and"
+  echo "       dotenv-maint do not work without it. Fix the cause, then 'chezmoi apply' again."
+  # Not 0: chezmoi would record this script as done and never run it again.
+  exit 1
+fi

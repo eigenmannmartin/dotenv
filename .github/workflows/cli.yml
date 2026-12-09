@@ -1,0 +1,35 @@
+# dotenv-tools: test on every change to cli/. Boxes build it themselves (cli/build.sh).
+name: cli
+
+on:
+  push:
+    branches: [main]
+    paths: ["cli/**", ".github/workflows/cli.yml"]
+  pull_request:
+    paths: ["cli/**", ".github/workflows/cli.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - name: gofmt
+        working-directory: cli
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - name: vet + test
+        working-directory: cli
+        run: go vet ./... && go test ./...
+      - name: cross-compile
+        working-directory: cli
+        run: |
+          for t in darwin/arm64 darwin/amd64 linux/arm64 linux/amd64; do
+            GOOS=${t%/*} GOARCH=${t#*/} CGO_ENABLED=0 go build -o /dev/null .
+          done
+      - name: build.sh
+        run: sh cli/build.sh /tmp/dotenv-tools && /tmp/dotenv-tools vm --help >/dev/null

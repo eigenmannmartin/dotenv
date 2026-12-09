@@ -1,7 +1,7 @@
 {{ if ne .chezmoi.os "darwin" -}}
 #!/usr/bin/env bash
 # cisco-vpn — Cisco AnyConnect VPN with Entra ID (SAML) SSO, from this *headless* Lima VM.
-# LINUX ONLY: like pbcopy, this is a chezmoi template that renders empty on darwin —
+# LINUX ONLY: a chezmoi template that renders empty on darwin —
 # a Mac has a real browser (and Cisco Secure Client), so the console dance below is
 # pointless there, and macOS packages belong in the Brewfile anyway.
 #
@@ -78,7 +78,7 @@ Mac exactly like the native flow. One-time: pipx install openconnect-saml.
 
 For a hands-free `sso`, load the browser extension in browser-extension/vpn-token-relay
 (repo root, "Load unpacked" in chrome://extensions on the Mac). It spots the token
-cookie and posts it to the callback below by itself — no bookmarklet, no pasting.
+cookie and hands it to openconnect-saml's callback by itself — no bookmarklet, no pasting.
 
 `cookie` is the manual variant — authenticate anywhere (incl. on the Mac with
 `openconnect-saml --authenticate`), then pipe the cookie in:
@@ -139,7 +139,7 @@ find_vpnc_script() {
 # ages /tmp at 10 days, under the 14-day life of a session. Each connect
 # overwrites it.
 build_route_script() {
-  local real f cidr addr len mask rev_zones="" o1 o2 o3 o4 _rest dns_extra dns_defroute i=0
+  local real f cidr addr len mask rev_zones="" o1 o2 o3 _rest dns_extra dns_defroute i=0
   real="$(find_vpnc_script)" || {
     echo "cisco-vpn: no vpnc-script found — install vpnc-scripts (cisco-vpn install)" >&2
     return 1
@@ -338,6 +338,23 @@ vpn_dev() { ip -o link show type tun 2>/dev/null | awk -F': ' 'NR==1{print $2}';
 # client they know.
 connect_with_cookie() {
   local host="$1" fp="${2:-}"
+  if [ "$BACKGROUND" = 1 ] && vpn_pid >/dev/null; then
+    echo "cisco-vpn: already connected (pid $(vpn_pid)) — 'cisco-vpn stop' first" >&2
+    return 1
+  fi
+  # With the service installed, the saved session runs under it: only there does a
+  # reboot suspend it (KillSignal=SIGHUP) rather than log it off, and only there is a
+  # drop a failure that Restart= and the watchdog act on. Started from a login shell,
+  # openconnect would get the session's SIGTERM at shutdown.
+  if [ "$BACKGROUND" = 1 ] && [ "$SESSION_IS_CURRENT" = 1 ] && [ -z "${INVOCATION_ID:-}" ] &&
+    have systemctl && [ -e "$UNIT_FILE" ]; then
+    cat >/dev/null   # the cookie: the unit reads it from the saved session
+    $SUDO systemctl reset-failed cisco-vpn.service 2>/dev/null || true
+    $SUDO systemctl restart cisco-vpn.service \
+      && vpn_pid >/dev/null || { echo "cisco-vpn: the service did not connect — see $LOG_FILE" >&2; return 1; }
+    echo "==> cisco-vpn: connected in the background, under cisco-vpn.service (pid $(vpn_pid)); cisco-vpn status"
+    return 0
+  fi
   setup_routes
   # --force-dpd: most "up but nothing flows" states (host slept, NAT forgot us) are
   # exactly what dead-peer detection exists for — openconnect notices within 30s and
@@ -345,10 +362,6 @@ connect_with_cookie() {
   set -- --cookie-on-stdin --useragent 'AnyConnect Linux_64 4.7.00136' --version-string 4.7.00136 --force-dpd 30
   [ -n "$fp" ] && set -- "$@" --servercert "$fp"
   if [ "$BACKGROUND" = 1 ]; then
-    if vpn_pid >/dev/null; then
-      echo "cisco-vpn: already connected (pid $(vpn_pid)) — 'cisco-vpn stop' first" >&2
-      return 1
-    fi
     mkdir -p "$STATE_DIR"
     own_state "$STATE_DIR"
     # The redirect is opened by THIS shell, so the log stays owned by us and readable
@@ -526,6 +539,7 @@ gateway_reachable() {
   local h p=443
   [ -r "$SESSION_FILE" ] || return 0
   # Subshell so sourcing does not clobber HOST/GATEWAY in the caller.
+  # shellcheck disable=SC1090
   h="$( . "$SESSION_FILE" 2>/dev/null || true; printf '%s' "${HOST:-${GATEWAY:-}}" )"
   h="${h#https://}"; h="${h%%/*}"
   case "$h" in
@@ -703,6 +717,7 @@ case "${1:-}" in
     up="$(ps -o etimes= -p "$pid" 2>/dev/null | tr -d ' ')"
     printf '==> cisco-vpn: connected (pid %s%s)\n' "$pid" \
       "${up:+, up $(printf '%dh%02dm%02ds' $((up/3600)) $((up%3600/60)) $((up%60)))}"
+    # shellcheck disable=SC1090
     [ -r "$SESSION_FILE" ] && { . "$SESSION_FILE"; printf '    %-10s %s\n' gateway "${GATEWAY:-${HOST:-?}}"; }
     if [ -n "$dev" ]; then
       printf '    %-10s %s  %s  mtu %s\n' interface "$dev" \
@@ -951,6 +966,8 @@ case "${1:-}" in
 Description=cisco-vpn — resume the saved openconnect session
 After=network-online.target
 Wants=network-online.target
+# Before the first login there is nothing to resume: skipped, not failed.
+ConditionPathExists=$SESSION_FILE
 # An expired cookie can never resume, and Restart= would otherwise redo that
 # failing login every 30s forever. Five tries in ten minutes, then stay failed —
 # the watchdog picks a failed unit up (with its own strike/rate limits, and only

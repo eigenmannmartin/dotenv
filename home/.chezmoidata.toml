@@ -1,30 +1,13 @@
-# Fallback feature set — the value used ONLY when this machine's
-# ~/.config/chezmoi/chezmoi.toml has no [data] features key of its own.
+# Fallback for a machine whose ~/.config/chezmoi/chezmoi.toml has no features key, so
+# templates never hit a missing key. Real choices are made per machine at `chezmoi init`
+# (DOTENV_FEATURES, see .chezmoi.toml.tmpl); `vm new --profile …` sets it for a VM.
 #
-# In practice that means exactly one population: machines bootstrapped BEFORE
-# features existed, whose config holds nothing but a sourceDir line. They must keep
-# getting everything, or a plain `git pull` + `chezmoi apply` (i.e. `chezmoi update`,
-# which never re-runs init and so never reaches .chezmoi.toml.tmpl) would silently
-# strip their nvim/k9s/cisco-vpn configs and their Brewfile.dev/Brewfile.k8s.
-# Hence the full list here — this is NOT the default for new machines.
-#
-# New machines get "core" from home/.chezmoi.toml.tmpl at `chezmoi init`, which
-# writes an explicit features key, after which this file is never consulted again.
-# The two defaults differ on purpose; keep the KNOWN-FEATURE LIST below in sync with
-# $known in that template.
-#
-# Groups (see home/.chezmoiscripts/run_onchange_after_20-install-packages.sh.tmpl):
-#   core     shell only — zsh, tmux, terminfo, prompt, atuin, fzf/ripgrep/bat/eza/…
-#   devlite  neovim + LazyVim, lazygit, node, jq, direnv, devcontainer CLI
-#   dev      devlite + the container layer (OrbStack on macOS; lazydocker/dive)
-#   k8s      k9s (+ its config) + sofka; kubectl too on Linux, where OrbStack can't supply it
-#   vpn      openconnect + openconnect-saml (the cisco-vpn command)
-#   ai       claude + codex + backlog (npm)
-#   docker   docker engine inside a Linux VM (macOS gets it from OrbStack via dev)
-#   flutter  fvm + cocoapods for Flutter/iOS work (macOS only; Xcode from the App Store)
-#
-# Choose per machine with:  DOTENV_FEATURES=core,devlite ./install.sh
-features = ["core", "dev", "k8s", "vpn"]
+#   core     zsh, tmux, prompt, atuin, fzf/ripgrep/bat/eza/zoxide/delta/fd
+#   dev      neovim + LazyVim, lazygit, wt, node, pnpm, jq, direnv, gh,
+#            kubectl, k9s, stern, helm, docker + compose, devcontainer CLI + dx
+#   vpn      openconnect + cisco-vpn
+#   ai       claude, codex, backlog
+features = ["core"]
 
 # Port of the Mac's url-opener (Library/LaunchAgents/dev.dotenv.url-opener.plist),
 # listening on the Mac's loopback. A Lima guest reaches it as host.lima.internal,

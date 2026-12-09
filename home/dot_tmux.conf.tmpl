@@ -1,26 +1,18 @@
 set -g  default-terminal "tmux-256color"
 set -sa terminal-overrides ",xterm*:Tc"   # legacy truecolor for xterm-like host TERMs
 set -as terminal-features ",*:RGB"         # TERM-agnostic truecolor (matters inside containers)
-# Belt-and-braces for OSC52: force the `Ms` clipboard setter for TERMs whose terminfo
-# lacks it. A no-op when terminfo is correct (kitty's ships Ms). It canNOT rescue a
-# MISSING terminfo entry — tmux refuses to start before it ever reads this file; that's
-# what the 25-terminfo chezmoi script is for.
-set -as terminal-features ",xterm-kitty:clipboard,screen*:clipboard,tmux*:clipboard"
-# OSC 8 hyperlinks (ls --hyperlink, gh, delta, Claude Code) are dropped unless the
-# outer terminal is known to take them; tmux*: is the VM's tmux inside the Mac's.
-set -as terminal-features ",xterm-kitty:hyperlinks,tmux*:hyperlinks"
+# OSC 8 hyperlinks (ls --hyperlink, gh, delta, Claude Code) are dropped unless the outer
+# terminal is known to take them; tmux*: is the VM's tmux inside the Mac's, which also
+# needs the clipboard said out loud (xterm-kitty has it by default).
+set -as terminal-features ",xterm-kitty:hyperlinks,tmux*:hyperlinks:clipboard"
 set -g  mouse on
-# tmux's default MouseDrag1Pane hands the drag to any app on the ALTERNATE screen
-# even when it never enabled mouse reporting (k9s with enableMouse:false, plain
-# `less`) — the drag then dies inside the app and nothing is marked or copied.
-# Gate on mouse_any_flag alone: apps that really track the mouse (nvim, fzf, btop)
-# still get it; everything else gets tmux copy-mode, so drag-to-copy (tmux-yank →
-# pbcopy/OSC52) works in k9s too. Wheel binding is left at default on purpose:
-# there alternate_on is what turns wheel events into arrow keys for k9s/less.
+# Only tmux 3.6 needs this (it is the default before and from 3.6a on): there a drag over
+# an alternate-screen app that never asked for the mouse (less, k9s) was lost instead of
+# starting copy-mode.
 bind -T root MouseDrag1Pane if-shell -F "#{||:#{pane_in_mode},#{mouse_any_flag}}" { send-keys -M } { copy-mode -M }
 set -sg escape-time 10
 set -g  focus-events on
-set -g  set-clipboard on
+set -g  set-clipboard on                   # every copy (drag, y) reaches the outer terminal as OSC 52
 set -g  allow-passthrough on
 
 unbind C-b
@@ -67,7 +59,6 @@ bind l select-pane -R
 
 set -g base-index 1
 set -g pane-base-index 1
-set-window-option -g pane-base-index 1
 set-option -g renumber-windows on
 
 bind -n M-Left select-pane -L
@@ -80,25 +71,35 @@ bind -n M-L next-window
 
 # catppuccin v2: options MUST be set before tpm loads the plugin
 set -g @catppuccin_flavor 'macchiato'
-set -g @catppuccin_window_status_style 'basic'
 set -g @catppuccin_window_number_position 'right'
 # without @catppuccin_window_text, unfocused windows fall back to long auto-renamed command
 set -g @catppuccin_window_text ' #{b:pane_current_path}'
-set -g @catppuccin_window_current_text ' #{b:pane_current_path}'
 set -g @catppuccin_status_left_separator ''
 set -g @catppuccin_status_right_separator ''
 set -g @catppuccin_status_connect_separator 'no'
 set -g @catppuccin_host_text ' #{host_short}'
 
-# auto-save every 15min; NO auto-restore on server start (fresh session each time). prefix+C-s saves, prefix+C-r restores manually.
+# State is saved every 15 min while a client is attached, and when one detaches
+# (prefix+C-s now, prefix+C-r restores by hand). In a VM it is restored when tmux first
+# starts after a boot — /dev/shm is empty then; the server that installs the plugins
+# during provisioning does not count — and dotenv-persist keeps the saves on the Mac so
+# they survive a rebuild. Programs are relaunched, not resumed.
+set -g @resurrect-dir '~/.local/share/tmux/resurrect'
 set -g @resurrect-capture-pane-contents 'on'
+set -g @resurrect-processes 'k9s lazygit btop "claude->claude --continue"'
+# A save made on detach has no client left to ask which session it was in.
+set -g @resurrect-hook-post-save-layout '~/.local/bin/tmux-save state'
+{{ if eq .chezmoi.os "linux" -}}
+if-shell '[ -z "$DOTENV_TMUX_PROVISION" ] && m=/dev/shm/tmux-restored-$(id -u) && [ ! -e "$m" ] && touch "$m"' \
+    "set -g @continuum-restore 'on'" "set -g @continuum-restore 'off'"
+{{ else -}}
 set -g @continuum-restore 'off'
+{{ end -}}
 set -g @continuum-save-interval '15'
 
 set -g @plugin 'tmux-plugins/tpm'
 set -g @plugin 'tmux-plugins/tmux-sensible'
-set -g @plugin 'catppuccin/tmux'
-set -g @plugin 'tmux-plugins/tmux-yank'   # y / mouse-drag copy → system clipboard (also the k9s copy path)
+set -g @plugin 'catppuccin/tmux#v2.3.2'   # pinned: the status line below uses its option names
 # extrakto: prefix+Tab → fuzzy-grab paths/SHAs/pod-names/URLs off the screen
 set -g @plugin 'laktak/extrakto'
 set -g @extrakto_popup_size '70%'
@@ -113,7 +114,7 @@ run '~/.tmux/plugins/tpm/tpm'
 # status line built AFTER plugin load
 set -g status-left-length 100
 set -g status-right-length 100
-# project badge color/initial set per-session by zsh _dotenv_project_badge hook; @thm_blue/"·" are fallbacks
+# project badge color/initial: set per window by zsh's _dotenv_project_badge; the globals below are the fallback
 set -g status-left "#[fg=#{@thm_crust},bg=#{@dotenv_project_color}] #{@dotenv_project_initial} #[default] "
 # IP probes the active iface on macOS (en0/en1), falls back to Linux `hostname -I`.
 # Gated on `command -v` so Linux doesn't fork two guaranteed-to-fail ipconfig processes
@@ -122,6 +123,10 @@ set -g status-right ''
 set -ag status-right '#{E:@catppuccin_status_host}'
 set -ag status-right "#[fg=#{@thm_crust},bg=#{@thm_blue}]  #[fg=#{@thm_fg},bg=#{@thm_surface_0}] #(command -v ipconfig >/dev/null 2>&1 && { ipconfig getifaddr en0 || ipconfig getifaddr en1; } 2>/dev/null || hostname -I 2>/dev/null | awk '{print $1}') #[default]"
 set -ag status-right '#{E:@catppuccin_status_session}'
+# continuum saves from a hook it puts in status-right while tpm runs, which the lines
+# above have just replaced — so put it back, and save on detach as well.
+set -ag status-right '#(~/.tmux/plugins/tmux-continuum/scripts/continuum_save.sh)'
+set-hook -g client-detached 'run-shell -b "~/.local/bin/tmux-save"'
 
 # catppuccin hard-sets current text fg to @thm_fg (unreadable on pastels), so we own the whole current-window format here, after plugin load
 set -gq @dotenv_project_color "#8aadf4"
@@ -147,7 +152,6 @@ if-shell '[ -n "$SSH_CONNECTION" ] || hostname -s | grep -q "^lima-"' \
 
 set-window-option -g mode-keys vi
 bind-key -T copy-mode-vi v send-keys -X begin-selection
-bind-key -T copy-mode-vi C-v send-keys -X rectangle-toggle
 bind-key -T copy-mode-vi y send-keys -X copy-selection-and-cancel
 
 bind '-' split-window -v -c "#{pane_current_path}"
@@ -157,5 +161,5 @@ bind '|' split-window -h -c "#{pane_current_path}"
 bind -n M-f display-popup -E -w 60% -h 60% -T ' projects ' "~/.local/bin/tmux-sessionizer"
 # M-s: ssh + port-forward launcher (fzf over ~/.ssh/config hosts + ~/.config/ssh-launch/targets); opens a named window
 bind -n M-s display-popup -E -w 60% -h 70% -T ' ssh + forward ' "~/.local/bin/ssh-launch"
-bind g display-popup -E -d "#{pane_current_path}" -w 90% -h 90% "lazygit"
+bind g if-shell 'command -v lazygit >/dev/null' { display-popup -E -d "#{pane_current_path}" -w 90% -h 90% "lazygit" } { display-message "lazygit is not installed here (it lives in the VMs)" }
 bind-key L swap-window -t -1

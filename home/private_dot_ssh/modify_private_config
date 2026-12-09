@@ -1,0 +1,11 @@
+{{- /* chezmoi:modify-template */ -}}
+{{- /* On the Mac: Lima's per-VM ssh configs, so VS Code's Remote-SSH (and plain ssh) know
+       lima-<name> — what `code` in a VM opens. Added once at the top; the rest is kept. */ -}}
+{{- $line := printf "Include %s/*/ssh.config" (env "LIMA_HOME" | default (joinPath .chezmoi.homeDir ".lima")) -}}
+{{- if or (ne .chezmoi.os "darwin") (regexMatch (printf "(?m)^%s[ \t]*$" (regexQuoteMeta $line)) .chezmoi.stdin) -}}
+{{ .chezmoi.stdin }}
+{{- else -}}
+{{ $line }}
+
+{{ .chezmoi.stdin }}
+{{- end -}}
