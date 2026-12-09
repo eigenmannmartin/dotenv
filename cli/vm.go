@@ -25,6 +25,8 @@ const vmUsage = `vm — purpose-built Lima VMs from this dotfiles repo. Runs on 
   vm autostart <name> [on|off]          start at Mac login
   vm update [name…|--all] [--system] [--clean]   dotfiles; apt upgrade; free disk
   vm doctor [name…] [--fix]             check host + running VMs, repair what is safe to
+  vm op <name> [op://ref|op://vault/*…|off]   what it may read from this Mac's 1Password,
+                                        each request confirmed here (default: nothing)
 
   vm proxy <name> [port]                SOCKS5 on :1080 through that VM (its VPN)
   vm proxy open <name> [url]            …and a Chrome window that uses it
@@ -355,6 +357,11 @@ func sshArgs(name string, more ...string) []string {
 	}
 	// -S takes the path as it is, except that ssh expands a % in it.
 	a := []string{"-F", vmSSHConfig(name), "-o", "ControlMaster=auto", "-o", "ControlPersist=yes", "-S", strings.ReplaceAll(ctl, "%", "%%")}
+	if opEnsure(name) {
+		// The VM's way to the Mac's 1Password (opfwd.go); a forward that fails must not
+		// cost the session, and the first -o wins over sshKeepalive's.
+		a = append(a, "-o", "ExitOnForwardFailure=no", "-R", opGuestSock+":"+strings.ReplaceAll(opHostSock(name), "%", "%%"))
+	}
 	return append(append(a, sshKeepalive...), more...)
 }
 
@@ -482,6 +489,11 @@ func vmMain(args []string) {
 		vmSSH(name, args[1:])
 	case "proxy":
 		vmProxy(args)
+	case "op":
+		name := needName("vm op <name> [op://ref|op://prefix*…|off]")
+		vmOp(name, args[1:])
+	case "op-serve":
+		opServe(needName("vm op-serve <name>"))
 	default:
 		die("unknown command '%s' (try: vm --help)", cmd)
 	}
@@ -810,6 +822,7 @@ func vmRemove(args []string) {
 	}
 	for _, n := range names {
 		_ = os.Remove(recordFile(n))
+		_ = os.Remove(opScopeFile(n))
 		proxyAgentOff(n)
 		if s := ownStore(n); isDir(s) {
 			fmt.Printf("vm: kept the logins of '%s' in %s\n    a new VM of that name picks them up; delete the directory to forget them\n", n, s)

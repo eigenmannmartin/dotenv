@@ -16,14 +16,15 @@ written to disk. The map is ~/.config/dotenv/secrets.env: NAME=op://vault/item/f
   secrets run -- terraform apply     run a command with every ref exported
   secrets shell                      a subshell with them exported
   secrets get GH_TOKEN               print one value
+  secrets read op://vault/item/field print the value of any ref
   secrets export                     eval-able 'export …' lines
   secrets login atuin|gh|all         drive a tool's login with them
   secrets token                      paste this box's service-account token (hidden)
   secrets ls | secrets check | secrets install
 
-A headless VM authenticates with a service-account token in
-~/.config/dotenv/op-service-account-token, kept in the VM's login store. 'vm new
---op-token op://…' on the Mac fills it from 1Password. Give an isolated (ai) VM its own.
+In a VM, op is either the Mac's — 'vm op <name> op://Vault/*' on the Mac lets it read
+that, each request confirmed there — or a service-account token in
+~/.config/dotenv/op-service-account-token ('vm new --op-token op://…' fills it).
 `
 
 func refsFile() string    { return filepath.Join(configDir(), "secrets.env") }
@@ -123,8 +124,15 @@ func opRun(cmd ...string) {
 	execReplace(opEnv, "op", append(a, cmd...)...)
 }
 
+// forwarded: no token here, and the Mac's op answers instead (opfwd.go).
+var forwarded bool
+
 // needOp makes sure op exists and finds the service-account token for it.
 func needOp() {
+	if os.Getenv("OP_SERVICE_ACCOUNT_TOKEN") == "" && !exists(opTokenFile()) && isSocket(opGuestSock) {
+		forwarded = true
+		return
+	}
 	if !have("op") {
 		fmt.Println("==> secrets: op missing — installing")
 		installOp()
@@ -148,23 +156,67 @@ func needOp() {
 	}
 }
 
+// readRefs resolves refs in one go: through the Mac, one confirmation for all of them.
+func readRefs(refs ...string) ([]string, error) {
+	if forwarded {
+		return opForwarded(refs...)
+	}
+	vals := make([]string, len(refs))
+	for i, r := range refs {
+		v, err := opOut("read", r)
+		if err != nil {
+			return nil, fmt.Errorf("could not read %s", r)
+		}
+		vals[i] = v
+	}
+	return vals, nil
+}
+
 // tryRead resolves a ref, treating "not in your vault" as a soft miss.
-func tryRead(ref string) string { v, _ := opOut("read", ref); return v }
+func tryRead(ref string) string {
+	v, _ := readRefs(ref)
+	if len(v) == 0 {
+		return ""
+	}
+	return v[0]
+}
+
+// withRefs runs a command with every ref exported: op run, or through the Mac.
+func withRefs(refs []secretRef, cmd ...string) {
+	if !forwarded {
+		opRun(cmd...)
+	}
+	r := make([]string, len(refs))
+	for i, x := range refs {
+		r[i] = x.ref
+	}
+	vals, err := readRefs(r...)
+	if err != nil {
+		die("%v", err)
+	}
+	env := make([]string, len(refs))
+	for i, x := range refs {
+		env[i] = x.name + "=" + vals[i]
+	}
+	execReplace(env, cmd[0], cmd[1:]...)
+}
 
 func loginAtuin(refs []secretRef) {
 	if !have("atuin") {
 		fmt.Println("  atuin not installed — skipped")
 		return
 	}
-	var vals [3]string
-	for i, n := range []string{"ATUIN_USERNAME", "ATUIN_PASSWORD", "ATUIN_KEY"} {
+	var want []string
+	for _, n := range []string{"ATUIN_USERNAME", "ATUIN_PASSWORD", "ATUIN_KEY"} {
 		ref := refFor(refs, n)
 		if ref == "" {
 			die("atuin: no %s ref in %s", n, refsFile())
 		}
-		if vals[i] = tryRead(ref); vals[i] == "" {
-			die("atuin: 1Password returned nothing for %s", ref)
-		}
+		want = append(want, ref)
+	}
+	vals, err := readRefs(want...)
+	if err != nil {
+		die("atuin: %v", err)
 	}
 	// -p puts the password on argv for the duration of the call; atuin reads it from
 	// the tty otherwise, which cannot be piped. Logged in already: atuin says so, exit 0.
@@ -249,6 +301,10 @@ func secretsMain(args []string) {
 
 	case "check":
 		needOp()
+		if forwarded {
+			fmt.Println("auth:  the Mac's 1Password, forwarded ('vm op' on the Mac sets what this VM may read)")
+			return
+		}
 		if len(opEnv) > 0 || os.Getenv("OP_SERVICE_ACCOUNT_TOKEN") != "" {
 			fmt.Println("auth:  service account token")
 		} else {
@@ -277,7 +333,14 @@ func secretsMain(args []string) {
 		if ref == "" {
 			die("no ref named '%s' in %s", args[1], refsFile())
 		}
-		execReplace(opEnv, "op", "read", ref)
+		printRefs(ref)
+
+	case "read":
+		if len(args) != 2 || !strings.HasPrefix(args[1], "op://") {
+			die("usage: secrets read op://vault/item/field")
+		}
+		needOp()
+		printRefs(args[1])
 
 	case "run":
 		needOp()
@@ -289,7 +352,7 @@ func secretsMain(args []string) {
 		if len(cmd) == 0 {
 			die("usage: secrets run -- <command> [args…]")
 		}
-		opRun(cmd...)
+		withRefs(needRefs(), cmd...)
 
 	case "shell":
 		needOp()
@@ -299,19 +362,24 @@ func secretsMain(args []string) {
 			sh = "/bin/sh"
 		}
 		fmt.Printf("==> secrets: subshell with %d refs exported (exit to drop them)\n", len(refs))
-		opRun(sh)
+		withRefs(refs, sh)
 
 	case "export":
 		// For `eval "$(secrets export)"`. Values land in your interactive environment
 		// and get inherited by everything you start from it — prefer `secrets run`.
 		needOp()
 		warn("values will stay in this shell's environment; prefer 'secrets run'")
-		for _, r := range needRefs() {
-			v, err := opOut("read", r.ref)
-			if err != nil {
-				die("could not read %s", r.ref)
-			}
-			fmt.Printf("export %s='%s'\n", r.name, strings.ReplaceAll(v, "'", `'\''`))
+		refs := needRefs()
+		r := make([]string, len(refs))
+		for i, x := range refs {
+			r[i] = x.ref
+		}
+		vals, err := readRefs(r...)
+		if err != nil {
+			die("%v", err)
+		}
+		for i, x := range refs {
+			fmt.Printf("export %s='%s'\n", x.name, strings.ReplaceAll(vals[i], "'", `'\''`))
 		}
 
 	case "login":
@@ -338,4 +406,12 @@ func secretsMain(args []string) {
 	default:
 		die("unknown command '%s' (try: secrets --help)", args[0])
 	}
+}
+
+func printRefs(ref string) {
+	v, err := readRefs(ref)
+	if err != nil {
+		die("%v", err)
+	}
+	fmt.Println(v[0])
 }

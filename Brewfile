@@ -2,6 +2,7 @@
 # inside a VM, by feature (vm new --profile …).
 brew "chezmoi"
 brew "lima"
+cask "1password-cli"   # vm op and vm new --op-token
 cask "kitty"
 cask "font-fira-code-nerd-font"
 brew "tmux"

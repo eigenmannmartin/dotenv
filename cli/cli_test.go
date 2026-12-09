@@ -515,3 +515,53 @@ func TestWorkDir(t *testing.T) {
 		t.Errorf("--no-mounts: %q", got)
 	}
 }
+
+func TestInScope(t *testing.T) {
+	scope := []string{"op://Dev/*", "op://Private/GitHub/token"}
+	for ref, want := range map[string]bool{
+		"op://Dev/db/password":           true,
+		"op://Dev/db/section/field":      true,
+		"op://Dev/otp/one?attribute=otp": true,
+		"op://Private/GitHub/token":      true,
+		"op://Private/GitHub/password":   false,
+		"op://Development/x/y":           false,
+		"op://Dev/x":                     false,
+		`op://Dev/x/y"z`:                 false,
+		"op://Dev/x/y\nz":                false,
+		"op://Dev/a/b/c/d/e":             false,
+	} {
+		if got := inScope(ref, scope); got != want {
+			t.Errorf("inScope(%q) = %v", ref, got)
+		}
+	}
+}
+
+func TestOpAnswer(t *testing.T) {
+	d, bin := t.TempDir(), t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", d)
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	os.MkdirAll(filepath.Join(d, "dotenv", "op-scope"), 0o700)
+	os.WriteFile(opScopeFile("box"), []byte("op://Dev/*\n"), 0o600)
+	os.WriteFile(filepath.Join(bin, "op"), []byte("#!/bin/sh\nprintf 'v:%s' \"$3\"\n"), 0o755)
+	answer := func(s string) {
+		os.WriteFile(filepath.Join(bin, "osascript"), []byte("#!/bin/sh\necho x >>"+d+"/asked\n"+s+"\n"), 0o755)
+	}
+	asked := func() int { b, _ := os.ReadFile(filepath.Join(d, "asked")); return strings.Count(string(b), "x") }
+	var until time.Time
+	answer("exit 1")
+	if r := opAnswer("box", []string{"op://Dev/a/b"}, &until); r.Error != "denied on the Mac" {
+		t.Errorf("deny: %+v", r)
+	}
+	if r := opAnswer("box", []string{"op://Dev/a/b", "op://Prod/a/b"}, &until); !strings.Contains(r.Error, "outside the scope") || asked() != 1 {
+		t.Errorf("out of scope must not ask: %+v, asked %d", r, asked())
+	}
+	answer(`echo "button returned:Allow once, gave up:false"`)
+	if r := opAnswer("box", []string{"op://Dev/a/b", "op://Dev/c/d"}, &until); len(r.Values) != 2 || r.Values[1] != "v:op://Dev/c/d" || asked() != 2 {
+		t.Errorf("allow once: %+v, asked %d", r, asked())
+	}
+	answer(`echo "button returned:Allow for 10 minutes, gave up:false"`)
+	opAnswer("box", []string{"op://Dev/a/b"}, &until)
+	if r := opAnswer("box", []string{"op://Dev/e/f"}, &until); r.Error != "" || asked() != 3 {
+		t.Errorf("10 minutes: %+v, asked %d", r, asked())
+	}
+}

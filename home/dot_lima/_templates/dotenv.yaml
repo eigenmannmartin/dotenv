@@ -28,6 +28,9 @@ provision:
   script: |
     #!/bin/bash
     set -eu -o pipefail
+    # A socket that a dropped connection left behind is replaced, not refused (vm op).
+    f=/etc/ssh/sshd_config.d/dotenv.conf
+    [ -e "$f" ] || { echo 'StreamLocalBindUnlink yes' >"$f"; systemctl reload ssh || true; }
     command -v git >/dev/null && command -v curl >/dev/null && exit 0
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -qq
