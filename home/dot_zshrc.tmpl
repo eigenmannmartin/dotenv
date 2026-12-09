@@ -95,10 +95,6 @@ if command -v runai >/dev/null 2>&1; then
 fi
 
 [ -f "$HOME/.local/bin/env" ] && . "$HOME/.local/bin/env"
-# atuin's official installer puts the binary in ~/.atuin/bin and appends this to the
-# shell rc itself — which chezmoi then reverts, since it owns ~/.zshrc. Own it here so
-# `atuin init` below actually finds atuin on a Linux box installed via that script.
-[ -f "$HOME/.atuin/bin/env" ] && . "$HOME/.atuin/bin/env"
 
 # XDG: make lazygit & friends read ~/.config
 export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"

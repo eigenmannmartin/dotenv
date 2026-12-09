@@ -625,6 +625,11 @@ func vmNew(name string, args []string, replacing func()) {
 	for _, m := range mounts {
 		la = append(la, "--mount", csvQuote(m))
 	}
+	// Lima 2 can show the dotfiles install as it runs; without that, it is minutes of
+	// silence after its last "Forwarding TCP" line.
+	if h, _ := out("limactl", "start", "--help"); strings.Contains(h, "--progress") {
+		la = append(la, "--progress")
+	}
 	template := os.Getenv("VM_TEMPLATE")
 	if template == "" {
 		template = "dotenv" // ~/.lima/_templates/dotenv.yaml
