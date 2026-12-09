@@ -8,6 +8,10 @@
 # script's RENDERED text, and a feature toggle that only flips template conditionals
 # can leave the output byte-identical — so the script would silently never re-run.
 # features hash: {{ .features | toJson | sha256sum }}
+{{ if eq .chezmoi.os "darwin" -}}
+# The Brewfile lives outside the source dir, so a new cask changes nothing here unless
+# its hash is part of the text: Brewfile hash: {{ include (joinPath (.chezmoi.sourceDir | dir) "Brewfile") | sha256sum }}
+{{ end -}}
 set -uo pipefail
 
 {{- /* dev is the editor, k8s and docker; older guests may still list the retired devlite,
