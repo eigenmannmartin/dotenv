@@ -100,6 +100,8 @@ npm_global_install() {   # <package> <binary> [min-node-major]
 # The Mac only hosts the VMs: the shell, a terminal and Lima, whatever the features say.
 if have brew; then
   brew bundle --no-upgrade --file "{{ .chezmoi.sourceDir | dir }}/Brewfile" || echo "WARN: brew bundle had failures"
+  # --no-upgrade keeps an installed Lima, and the Lima template needs 2.1.4 or newer.
+  brew upgrade lima 2>/dev/null || true
 
   # Prune broken zsh completion symlinks (Docker cask rename orphaned _docker links) so compinit doesn't error; -L follows links so only dead ones match.
   _bsf="$(brew --prefix 2>/dev/null)/share/zsh/site-functions"
