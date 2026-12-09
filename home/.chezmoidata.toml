@@ -3,11 +3,10 @@
 # (DOTENV_FEATURES, see .chezmoi.toml.tmpl); `vm new --profile …` sets it for a VM.
 #
 #   core     zsh, tmux, prompt, atuin, fzf/ripgrep/bat/eza/zoxide/delta/fd
-#   dev      neovim + LazyVim, lazygit, wt, node, pnpm, jq, direnv, gh
-#   k8s      kubectl, k9s, stern, helm
+#   dev      neovim + LazyVim, lazygit, wt, node, pnpm, jq, direnv, gh,
+#            kubectl, k9s, stern, helm, docker + compose, devcontainer CLI + dx
 #   vpn      openconnect + cisco-vpn
 #   ai       claude, codex, backlog
-#   docker   docker engine + compose, devcontainer CLI + dx
 features = ["core"]
 
 # Port of the Mac's url-opener (Library/LaunchAgents/dev.dotenv.url-opener.plist),

@@ -26,7 +26,7 @@ send_to_mac() {
 
 for url in "$@"; do
   case "$url" in
-    http://*|https://*) send_to_mac "$url" && { echo "opened on the Mac: $url" >"$out"; continue; } ;;
+    http://*|https://*|vscode://vscode-remote/*) send_to_mac "$url" && { echo "opened on the Mac: $url" >"$out"; continue; } ;;
   esac
   printf '\033]8;;%s\033\\%s\033]8;;\033\\  (cmd+click to open, copied)\n' "$url" "$url" >"$out"
   printf '%s' "$url" | "$(dirname "$0")/osc52-copy"

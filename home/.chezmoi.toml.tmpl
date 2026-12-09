@@ -6,7 +6,8 @@
 sourceDir = {{ .chezmoi.sourceDir | dir | quote }}
 
 [data]
-{{/* DOTENV_FEATURES > what this machine already has > "core". Unknown names abort. */ -}}
+{{/* DOTENV_FEATURES > what this machine already has > "core". Unknown names abort.
+     devlite, k8s, docker and op are retired; older records and Macs still send them. */ -}}
 {{- $known := list "core" "devlite" "dev" "k8s" "vpn" "ai" "docker" "op" -}}
 {{- $features := list "core" -}}
 {{- if hasKey . "features" -}}

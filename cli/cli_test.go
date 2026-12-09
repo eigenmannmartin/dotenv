@@ -21,15 +21,15 @@ func mustParse(t *testing.T, args ...string) *newOpts {
 }
 
 func TestProfilesCombineInCanonicalOrder(t *testing.T) {
-	a := mustParse(t, "--profile", "vpn", "--profile", "k8s").features.canonical()
-	b := mustParse(t, "--profile", "k8s, vpn").features.canonical()
-	if a != b || a != "core,dev,k8s,vpn" {
+	a := mustParse(t, "--profile", "vpn", "--profile", "ai").features.canonical()
+	b := mustParse(t, "--profile", "ai, vpn").features.canonical()
+	if a != b || a != "core,dev,vpn,ai" {
 		t.Fatalf("got %q and %q", a, b)
 	}
 	if got := mustParse(t).features.canonical(); got != "core" {
 		t.Fatalf("default features = %q", got)
 	}
-	if got := mustParse(t, "-p", "min,devlite,op").features.canonical(); got != "core,dev" {
+	if got := mustParse(t, "-p", "min,devlite,op,k8s,docker").features.canonical(); got != "core,dev" {
 		t.Fatalf("retired profiles = %q", got)
 	}
 	if got := mustParse(t, "-p", "vpn").features.canonical(); got != "core,vpn" {
@@ -75,10 +75,10 @@ func TestAutoSize(t *testing.T) {
 		want     vmSize
 	}{
 		{"core", 10, 32, vmSize{2, 2, 20}},
-		{"core,dev,ai", 10, 32, vmSize{4, 8, 60}},
-		{"core,dev,ai,docker", 10, 32, vmSize{4, 8, 80}},
-		{"core,dev,ai", 2, 8, vmSize{2, 4, 60}}, // capped to the host
-		{"core,dev,ai", 0, 0, vmSize{4, 8, 60}}, // host unknown: no cap
+		{"core,vpn", 10, 32, vmSize{2, 2, 20}},
+		{"core,dev", 10, 32, vmSize{4, 8, 80}},
+		{"core,dev,ai", 2, 8, vmSize{2, 4, 80}}, // capped to the host
+		{"core,dev,ai", 0, 0, vmSize{4, 8, 80}}, // host unknown: no cap
 	}
 	for _, c := range cases {
 		f := featureSet{}

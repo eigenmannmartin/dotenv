@@ -23,7 +23,6 @@ vm                                   # overview: host, every VM, config
 vm new scratch                       # shell only
 vm new work --profile dev --mount ~/code
 vm new hsg  --profile vpn
-vm new lab  --profile k8s,vpn
 vm new box  --profile ai --op-token op://Private/box-sa/credential
 vm ssh work                          # its tmux, opened in its mount; starts it if needed
 vm ssh work cmd… | vm shell work | vm start|stop|rm work | vm ls
@@ -34,19 +33,23 @@ vm update --all [--system] [--clean] # dotfiles; apt upgrade; free disk
 vm doctor [--fix]                    # check host + VMs, repair what is safe to
 ```
 
+**VS Code.** In a VM, `code ./asdf` (or `code` for the current directory) opens it in VS
+Code on the Mac, connected to the VM over Remote-SSH: the editor's terminal and
+extensions run in the VM. For that, `chezmoi apply` on the Mac adds one `Include` line
+for Lima's ssh configs to the top of `~/.ssh/config` and installs the Remote-SSH
+extension when VS Code's `code` command is there.
+
 | Profile | Adds | cpu / GiB RAM / GiB disk |
 |---|---|---|
 | _(none)_ | zsh, tmux, prompt, atuin, fzf/ripgrep/bat/eza/zoxide/delta/fd | 2 / 2 / 20 |
-| `dev` | neovim + LazyVim, lazygit, wt, node, pnpm, jq, direnv, gh | 2 / 4 / 30 |
-| `k8s` | kubectl, k9s, stern, helm | 2 / 4 / 30 |
+| `dev` | neovim + LazyVim, lazygit, wt, node, pnpm, jq, direnv, gh; kubectl, k9s, stern, helm; docker + compose, devcontainer CLI + `dx` for [devcontainers](#dev-containers) | 4 / 8 / 80 |
 | `vpn` | openconnect + [`cisco-vpn`](#cisco-vpn-entra-id-sso-from-the-lima-vm), nothing else (a proxy box) | 2 / 2 / 20 |
-| `ai` | Claude Code, Codex, [Backlog.md](#backlogmd-boards) — **isolated**, see below | 4 / 8 / 60 |
-| `docker` | docker engine + compose, devcontainer CLI + `dx`, for [devcontainers](#dev-containers) | 4 / 8 / 80 |
+| `ai` | `dev` + Claude Code, Codex, [Backlog.md](#backlogmd-boards) — **isolated**, see below | 4 / 8 / 80 |
 
-Profiles combine, and all but `vpn` bring `dev`. Project tools belong in the project's
-[devcontainer](#dev-containers), not in a profile. `--op-token` also installs the 1Password
-CLI. Size is the largest per column, capped to the Mac's cores and half its RAM;
-`--cpus/--memory/--disk` win.
+`ai` includes `dev`; `vpn` combines with either (`--profile dev,vpn`). Project tools
+belong in the project's [devcontainer](#dev-containers), not in a profile. `--op-token`
+also installs the 1Password CLI. Size is the largest per column, capped to the Mac's
+cores and half its RAM; `--cpus/--memory/--disk` win.
 
 **Mounts.** The Mac's home is not shared. `--mount DIR[:ro]` shares a directory;
 `~/.config/dotenv/vm-mounts` lists the ones every VM gets.
@@ -70,7 +73,10 @@ restores by hand. The saves live in the VM's login store on the Mac, so they als
 survive `vm rebuild`. Programs are relaunched, not resumed: editors, `k9s`, `lazygit`,
 `btop`, and `claude --continue`.
 
-**Proxy — browse through a VM's VPN.**
+**Proxy — browse through a VM's VPN.** A `vpn` VM sets this up by itself: `vm new`
+installs cisco-vpn's service (resume at boot, heal when wedged), starts the VM at Mac
+login and keeps its proxy up. Only the first VPN login is yours (`vm ssh hsg`, then
+`cisco-vpn sso <gateway> -b`); after that `vm proxy open hsg` is all it takes.
 
 ```sh
 vm proxy hsg [port]          # SOCKS5 on :1080, DNS resolved in the VM
@@ -113,10 +119,10 @@ until rebuilt.
 ## Dev Containers
 
 Devcontainers stay: a VM isolates, a devcontainer pins a repo's toolchain. Run them in
-a VM with the `docker` feature:
+any `dev` or `ai` VM:
 
 ```sh
-vm new work --profile docker,ai --mount ~/code
+vm new work --profile ai --mount ~/code
 vm ssh work                          # a mount keeps its Mac path; tmux opens in it
 cd myrepo
 dx npm test                          # dx git commit …, dx git push, dx --rebuild
@@ -317,7 +323,7 @@ cisco-vpn sso vpn.unisg.ch/priv -b   # …detached
 cisco-vpn status [-v] | health | heal
 cisco-vpn suspend | resume           # drop the tunnel but keep the session (no browser)
 cisco-vpn stop                       # disconnect and log out
-cisco-vpn install-service            # resume on boot; every minute, heal if wedged
+cisco-vpn install-service            # resume on boot; heal if wedged (vm new does this)
 ```
 
 - The login URL is printed and copied to the Mac clipboard. Lima forwards the guest's

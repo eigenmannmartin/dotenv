@@ -10,11 +10,12 @@
 # features hash: {{ .features | toJson | sha256sum }}
 set -uo pipefail
 
-{{- $dev := or (has "dev" .features) (has "devlite" .features) }}{{/* devlite: older guests */}}
-{{- $k8s := has "k8s" .features }}
+{{- /* dev is the editor, k8s and docker; older guests may still list the retired devlite,
+       k8s or docker. Inside a container (this repo's devcontainer) there is no docker. */}}
+{{- $dev := or (has "dev" .features) (has "devlite" .features) (has "k8s" .features) (has "docker" .features) }}
+{{- $docker := and $dev (not (or (stat "/.dockerenv") (stat "/run/.containerenv"))) }}
 {{- $vpn := has "vpn" .features }}
 {{- $ai := has "ai" .features }}
-{{- $docker := has "docker" .features }}
 
 echo "==> dotenv: installing packages ({{ .chezmoi.os }}; features: {{ join "," .features }})"
 
@@ -95,6 +96,11 @@ if have brew; then
   brew bundle --no-upgrade --file "{{ .chezmoi.sourceDir | dir }}/Brewfile" || echo "WARN: brew bundle had failures"
   # --no-upgrade keeps an installed Lima, and the Lima template needs a recent one.
   brew upgrade lima 2>/dev/null || true
+  # `code` in a VM opens VS Code here over Remote-SSH.
+  if have code && ! code --list-extensions 2>/dev/null | grep -qix ms-vscode-remote.remote-ssh; then
+    code --install-extension ms-vscode-remote.remote-ssh >/dev/null 2>&1 \
+      || echo "WARN: VS Code's Remote-SSH extension did not install"
+  fi
 
   # Prune broken zsh completion symlinks (Docker cask rename orphaned _docker links) so compinit doesn't error; -L follows links so only dead ones match.
   _bsf="$(brew --prefix 2>/dev/null)/share/zsh/site-functions"
@@ -200,8 +206,7 @@ have oh-my-posh || gh_release_install JanDeDobbeleer/oh-my-posh oh-my-posh 'posh
 have lazygit || gh_release_install jesseduffield/lazygit lazygit 'lazygit_%V_Linux_%A.tar.gz'
 # worktrunk (`wt`): git worktrees as sibling directories, for agents working in parallel.
 have wt || gh_release_install max-sixty/worktrunk wt 'worktrunk-%R-unknown-linux-musl.tar.xz'
-{{ end }}
-{{ if $k8s }}
+
 have k9s || gh_release_install derailed/k9s k9s 'k9s_Linux_%G.tar.gz'
 # stern is for the k9s log plugins (plugins.yaml), yq for the config patch below.
 have stern || gh_release_install stern/stern stern 'stern_%V_linux_%G.tar.gz'
@@ -268,9 +273,7 @@ fi
 if have git-lfs; then
   git lfs install --skip-repo >/dev/null 2>&1 || echo "WARN: git lfs install failed"
 fi
-{{ end }}
 
-{{ if $k8s }}
 # k9s config.yaml is k9s-managed (rewritten on exit), so patch only our preference keys in place once it exists.
 # enableMouse=false on purpose: with it on, k9s grabs the mouse and its reactive refresh wipes any selection — you can't copy.
 # Off, a drag falls through to tmux copy-mode (a frozen snapshot that copies cleanly); read/copy structured output via the Shift-D/Y/X/E pager plugins.

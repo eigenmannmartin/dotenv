@@ -5,12 +5,14 @@
 # socket as stdin/stdout: read one URL, `open` it in the default browser, answer ok.
 #
 # The listener is on 127.0.0.1 only; Lima guests get there via host.lima.internal.
-# Anything that can reach it can open a web page, nothing more: only http(s) URLs
-# without whitespace or control characters are accepted, so no file://, no app
-# schemes, and nothing `open` could read as an option.
+# Anything that can reach it can open a web page, or a VS Code window on a Lima VM
+# (`code` in a VM), nothing more: only those URLs, without whitespace or control
+# characters, are accepted, so no file://, no other app schemes, and nothing `open`
+# could read as an option.
 IFS= read -r -t 5 url || exit 0
 url="${url%$'\r'}"
-if [[ "$url" =~ ^https?://[^[:space:][:cntrl:]]+$ ]] && /usr/bin/open "$url" >/dev/null 2>&1; then
+if [[ "$url" =~ ^(https?://|vscode://vscode-remote/ssh-remote\+lima-[A-Za-z0-9_-]+/)[^[:space:][:cntrl:]]*$ ]] &&
+  /usr/bin/open "$url" >/dev/null 2>&1; then
   echo ok
 else
   echo "refused"

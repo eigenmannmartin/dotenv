@@ -32,8 +32,9 @@ const vmUsage = `vm — purpose-built Lima VMs from this dotfiles repo. Runs on 
   vm proxy open <name> [url]            …and a Chrome window that uses it
   vm proxy autostart <name> [port] | autostart off <name> | status | stop [name]
 
-Profiles: dev | k8s | vpn | ai | docker — they combine; all but vpn bring dev (the editor).
-No profile: the shell alone, 2 cpu/2 GiB/20 GiB; docker 4/8/80. Capped to this Mac.
+Profiles: dev (editor, k8s, docker) | ai (dev + coding agents, isolated) | vpn (a lean proxy box,
+set up to reconnect and proxy by itself). No profile: the shell alone, 2 cpu/2 GiB/20 GiB;
+dev and ai 4/8/80. Capped to this Mac.
 
 The Mac's home is NOT shared: --mount what a VM needs; ~/.config/dotenv/vm-mounts lists
 the directories every VM gets.
@@ -47,14 +48,14 @@ your gh token or your keys. Everything else shares one store and gets the agent.
 
 // Order matters: canonical() emits in this order, so two equivalent invocations freeze
 // the same DOTENV_FEATURES. $known in home/.chezmoi.toml.tmpl is this list plus the retired
-// devlite and op, which older Macs and records still send.
-var knownFeatures = []string{"core", "dev", "k8s", "vpn", "ai", "docker"}
+// devlite, k8s, docker and op, which older Macs and records still send.
+var knownFeatures = []string{"core", "dev", "vpn", "ai"}
 
-// A profile is its own feature plus dev; vpn is a lean proxy box. min, devlite, op and
-// full are retired names, kept so old records still rebuild.
+// dev is the editor, k8s and docker; ai adds the agents to it; vpn is a lean proxy box.
+// The other names are retired, kept so old records still rebuild.
 var profiles = map[string][]string{
-	"dev": {"dev"}, "k8s": {"dev", "k8s"}, "vpn": {"vpn"}, "ai": {"dev", "ai"}, "docker": {"dev", "docker"},
-	"min": {}, "op": {}, "devlite": {"dev"}, "full": knownFeatures,
+	"dev": {"dev"}, "vpn": {"vpn"}, "ai": {"dev", "ai"},
+	"min": {}, "op": {}, "devlite": {"dev"}, "k8s": {"dev"}, "docker": {"dev"}, "full": knownFeatures,
 }
 
 type vmSize struct{ cpus, mem, disk int }
@@ -63,9 +64,7 @@ type vmSize struct{ cpus, mem, disk int }
 // features. Disks are sparse but cannot shrink, so these start small.
 var sizes = map[string]vmSize{
 	"core": {2, 2, 20}, "vpn": {2, 2, 20},
-	"dev": {2, 4, 30}, "k8s": {2, 4, 30},
-	"ai":     {4, 8, 60},
-	"docker": {4, 8, 80},
+	"dev": {4, 8, 80}, "ai": {4, 8, 80},
 }
 
 type featureSet map[string]bool
@@ -73,7 +72,7 @@ type featureSet map[string]bool
 func (f featureSet) addProfile(name string) error {
 	feats, ok := profiles[name]
 	if !ok {
-		return fmt.Errorf("unknown profile '%s' (dev|k8s|vpn|ai|docker)", name)
+		return fmt.Errorf("unknown profile '%s' (dev|ai|vpn)", name)
 	}
 	for _, x := range feats {
 		f[x] = true
@@ -131,7 +130,7 @@ type newOpts struct {
 	cpus, memory, disk, repo, ref string
 }
 
-// splitList makes `--profile k8s,vpn`, `--profile "k8s, vpn"` and two flags all equal.
+// splitList makes `--profile ai,vpn`, `--profile "ai, vpn"` and two flags all equal.
 func splitList(s string) []string { return strings.Fields(strings.ReplaceAll(s, ",", " ")) }
 
 func parseNew(args []string) (*newOpts, error) {
@@ -688,7 +687,32 @@ func vmNew(name string, args []string, replacing func()) {
 	if err := guestRun(name, `exec "$HOME/.local/bin/git-signing" setup `+mode); err != nil {
 		warn("commit signing not set up — run 'git-signing setup %s' in the VM", mode)
 	}
+	if o.features["vpn"] {
+		vpnSetup(name, o.autostart)
+	}
 	fmt.Printf("\n==> vm: '%s' ready — enter it with: vm ssh %s\n", name, name)
+}
+
+// vpnSetup makes a vpn VM keep itself connected and proxied: the tunnel resumes at boot
+// and heals itself (cisco-vpn's service), the VM starts at Mac login and its proxy is
+// kept up. Only the first VPN login is left to do.
+func vpnSetup(name string, autostarted bool) {
+	fmt.Println()
+	if guestRun(name, `"$HOME/.local/bin/cisco-vpn" install-service >/dev/null`) == nil {
+		fmt.Println("==> vm: the VPN resumes at boot and heals itself (cisco-vpn's service)")
+	} else {
+		warn("the VPN service is not installed — in the VM: cisco-vpn install-service")
+	}
+	if runtime.GOOS == "darwin" {
+		if !autostarted && setAutostart(name, true) != nil {
+			warn("could not enable autostart — try: vm autostart %s", name)
+		}
+		if selfRun(false, "vm", "proxy", "autostart", name) != nil {
+			warn("the proxy is not kept up — try: vm proxy autostart %s", name)
+		}
+	}
+	fmt.Printf("    log in to the VPN once: vm ssh %s, then cisco-vpn sso <gateway> -b\n"+
+		"    then browse through it: vm proxy open %s\n", name, name)
 }
 
 const dotfilesRepo = "https://github.com/eigenmannmartin/dotenv.git"

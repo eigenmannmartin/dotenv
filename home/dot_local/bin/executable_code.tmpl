@@ -1,0 +1,15 @@
+{{ if ne .chezmoi.os "darwin" -}}
+#!/bin/sh
+# code [path…] — open a path of this VM in VS Code on the Mac, connected to the VM over
+# Remote-SSH (host lima-<name>), through the Mac's url-opener like open-url. Inside VS
+# Code's own terminal its `code` comes first on PATH.
+name=$(hostname -s)
+case "$name" in lima-*) ;; *) echo "code: not in a Lima VM ($name)" >&2; exit 1 ;; esac
+[ "$#" -gt 0 ] || set -- .
+for p in "$@"; do
+  abs=$(realpath -m -- "$p") || exit 1
+  [ -d "$abs" ] && abs="${abs%/}/"   # a trailing slash makes VS Code open it as a folder
+  enc=$(printf '%s' "$abs" | sed 's/%/%25/g; s/ /%20/g; s/#/%23/g; s/?/%3F/g')
+  "$(dirname "$0")/open-url" "vscode://vscode-remote/ssh-remote+$name$enc"
+done
+{{ end -}}

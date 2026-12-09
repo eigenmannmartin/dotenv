@@ -1,20 +1,15 @@
 {{/* Matched against target paths. chezmoi only stops managing a newly ignored file; it
      does not delete it. `features` always exists (see .chezmoidata.toml). */}}
 
-{{/* Feature-gated configs; older guests say "devlite" for "dev". */}}
-{{ if not (or (has "dev" .features) (has "devlite" .features)) }}
+{{/* Feature-gated configs; older guests may still list the retired devlite, k8s or docker,
+     all part of dev now. */}}
+{{ if not (or (has "dev" .features) (has "devlite" .features) (has "k8s" .features) (has "docker" .features)) }}
 .config/nvim
 .config/gh-dash
 .config/direnv
 .config/lazygit
-{{ end }}
-
-{{ if not (has "docker" .features) }}
-.local/bin/dx
-{{ end }}
-
-{{ if not (has "k8s" .features) }}
 .config/k9s
+.local/bin/dx
 {{ end }}
 
 {{ if not (has "vpn" .features) }}
@@ -30,6 +25,7 @@
 .config/git
 .local/bin/osc52-copy
 .local/bin/pbcopy
+.local/bin/code
 .local/bin/cisco-vpn
 .config/nvim
 .config/gh-dash
@@ -44,6 +40,7 @@
 {{ else }}
 .config/kitty
 .lima
+.ssh/config
 .local/bin/vm
 {{/* The receiving end of open-url: VMs hand links to the Mac's browser through it. */}}
 Library
