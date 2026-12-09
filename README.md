@@ -25,8 +25,8 @@ vm new work --profile devlite --mount ~/code
 vm new hsg  --profile vpn
 vm new lab  --profile k8s,vpn
 vm new box  --profile ai,op --op-token op://Private/box-sa/credential
-vm attach work                       # start if needed, attach to its tmux
-vm shell work | vm ssh work | vm start|stop|rm work | vm ls
+vm ssh work                          # its tmux, opened in its mount; starts it if needed
+vm ssh work cmd… | vm shell work | vm start|stop|rm work | vm ls
 vm resize work --cpus 8 --memory 16  # disk can only grow
 vm rebuild work [new options…]       # delete + recreate as it was made
 vm autostart work [on|off]           # start at Mac login
@@ -64,7 +64,7 @@ is `dotenv-maint doctor [--fix]`.
 **Terminal state.** tmux in a VM saves its sessions, windows, panes, directories and
 scrollback every 15 minutes while you are attached, and whenever you detach
 (`prefix`+`C-s` now). It restores them when tmux first starts after a boot — so
-`vm attach work` after a Mac reboot or `vm stop` brings the layout back; `prefix`+`C-r`
+`vm ssh work` after a Mac reboot or `vm stop` brings the layout back; `prefix`+`C-r`
 restores by hand. The saves live in the VM's login store on the Mac, so they also
 survive `vm rebuild`. Programs are relaunched, not resumed: editors, `k9s`, `lazygit`,
 `btop`, and `claude --continue`.
@@ -99,7 +99,7 @@ until rebuilt.
 `vm new` runs `git-signing setup` in the mode that fits the VM:
 
 - **Forwarded agent**: signs and pushes over SSH with your 1Password key; the approval
-  prompt appears on the Mac, no key enters the VM. `vm ssh` and `vm attach` share one
+  prompt appears on the Mac, no key enters the VM. `vm ssh` shares one
   connection per VM and agent, which stays until the VM stops. `vm shell` uses Lima's
   connection, which carries the agent of whatever started the VM — after an autostart at
   login that is not 1Password's.
@@ -116,7 +116,8 @@ a VM with the `docker` feature:
 
 ```sh
 vm new work --profile docker,ai --mount ~/code
-cd ~/code/myrepo && vm shell work    # a mount keeps its Mac path, and you land in it
+vm ssh work                          # a mount keeps its Mac path; tmux opens in it
+cd myrepo
 dx npm test                          # dx git commit …, dx git push, dx --rebuild
 ```
 
@@ -266,7 +267,7 @@ into the login store so it survives a rebuild.
 
 ## tmux inside tmux
 
-Unavoidable here: a tmux on the Mac, then `vm attach hsg` into the VM's own tmux. Two
+Unavoidable here: a tmux on the Mac, then `vm ssh hsg` into the VM's own tmux. Two
 servers, one `C-a`, and the outer one eats every keystroke.
 
 | Key | Goes to |

@@ -492,3 +492,26 @@ func TestHostRef(t *testing.T) {
 		t.Errorf("detached: %q", got)
 	}
 }
+
+func TestWorkDir(t *testing.T) {
+	d := t.TempDir()
+	t.Setenv("HOME", d)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(d, "config"))
+	cfg := filepath.Join(d, "config", "dotenv")
+	os.MkdirAll(filepath.Join(cfg, "vms"), 0o755)
+	if got := workDir("none"); got != "" {
+		t.Errorf("no record, no vm-mounts: %q", got)
+	}
+	os.WriteFile(filepath.Join(cfg, "vm-mounts"), []byte("# shared\n~/notes:ro\n"), 0o644)
+	if got := workDir("none"); got != filepath.Join(d, "notes") {
+		t.Errorf("vm-mounts only: %q", got)
+	}
+	os.WriteFile(filepath.Join(cfg, "vms", "box"), []byte("--profile\ndev\n--mount\n/Users/x/code/p q:w\n"), 0o644)
+	if got := workDir("box"); got != "/Users/x/code/p q" {
+		t.Errorf("own mount first: %q", got)
+	}
+	os.WriteFile(filepath.Join(cfg, "vms", "bare"), []byte("--no-mounts\n"), 0o644)
+	if got := workDir("bare"); got != "" {
+		t.Errorf("--no-mounts: %q", got)
+	}
+}

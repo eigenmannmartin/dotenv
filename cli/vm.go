@@ -18,8 +18,8 @@ const vmUsage = `vm — purpose-built Lima VMs from this dotfiles repo. Runs on 
   vm new <name> [--profile P[,P…]] [--mount DIR[:ro]]… [--cpus N] [--memory GiB] [--disk GiB]
                 [--logins shared|own|none] [--forward-agent|--no-forward-agent]
                 [--autostart] [--op-token op://…]
-  vm attach <name>                      start it if needed, attach to its tmux (state restored)
-  vm ls | shell <name> [cmd…] | ssh <name> [-t] [cmd…] | start|stop|rm <name>
+  vm ssh <name>                         its tmux, opened in its mount (starts it if needed)
+  vm ssh <name> [-t] cmd… | shell <name> | ls | start|stop|rm <name>
   vm resize <name> [--cpus N] [--memory GiB] [--disk GiB]      disk can only grow
   vm rebuild <name> [new options…]      delete + recreate as it was made
   vm autostart <name> [on|off]          start at Mac login
@@ -477,12 +477,9 @@ func vmMain(args []string) {
 			die("usage: vm rm <name>")
 		}
 		vmRemove(args)
-	case "ssh":
+	case "ssh", "attach", "a":
 		name := needName("vm ssh <name> [-t] [command…]")
 		vmSSH(name, args[1:])
-	case "attach", "a":
-		name := needName("vm attach <name>")
-		vmAttach(name)
 	case "proxy":
 		vmProxy(args)
 	default:
@@ -676,7 +673,7 @@ func vmNew(name string, args []string, replacing func()) {
 	if err := guestRun(name, `exec "$HOME/.local/bin/git-signing" setup `+mode); err != nil {
 		warn("commit signing not set up — run 'git-signing setup %s' in the VM", mode)
 	}
-	fmt.Printf("\n==> vm: '%s' ready — enter it with: vm shell %s\n", name, name)
+	fmt.Printf("\n==> vm: '%s' ready — enter it with: vm ssh %s\n", name, name)
 }
 
 const dotfilesRepo = "https://github.com/eigenmannmartin/dotenv.git"
@@ -821,6 +818,9 @@ func vmRemove(args []string) {
 }
 
 func vmSSH(name string, args []string) {
+	if len(args) == 0 && isTTY(os.Stdin) && isTTY(os.Stdout) {
+		vmAttach(name)
+	}
 	if !exists(vmSSHConfig(name)) {
 		die("no ssh config for '%s' — is it running?", name)
 	}
@@ -833,8 +833,9 @@ func vmSSH(name string, args []string) {
 	execReplace(nil, "ssh", append(append(sa, "lima-"+name), args...)...)
 }
 
-// vmAttach is the way back into a VM's terminal: start it if needed, then attach to its
-// tmux session — which restores the saved layout when tmux first starts after a boot.
+// vmAttach is the way into a VM's terminal: start it if needed, then its tmux session —
+// which restores the saved layout when tmux first starts after a boot, and otherwise
+// starts in the VM's mount.
 func vmAttach(name string) {
 	switch vmStatuses()[name] {
 	case "":
@@ -845,7 +846,30 @@ func vmAttach(name string) {
 			die("could not start '%s'", name)
 		}
 	}
-	execReplace(nil, "ssh", sshArgs(name, "-t", "lima-"+name, "tmux new-session -A -s main")...)
+	cmd := "exec tmux new-session -A -s main"
+	if d := workDir(name); d != "" {
+		cmd = "cd " + shQuote(d) + " 2>/dev/null; " + cmd
+	}
+	execReplace(nil, "ssh", sshArgs(name, "-t", "lima-"+name, cmd)...)
+}
+
+// workDir is the VM's first own --mount, else the first of vm-mounts: a mount keeps its
+// Mac path in the guest.
+func workDir(name string) string {
+	o := recordOpts(name)
+	if o == nil {
+		o = &newOpts{}
+	}
+	ms := o.mounts
+	if b, err := os.ReadFile(filepath.Join(configDir(), "vm-mounts")); err == nil && !o.noMounts {
+		ms = append(ms, lines(string(b))...)
+	}
+	for _, m := range ms {
+		if d := strings.TrimSuffix(normMount(m, "", home()), ":w"); filepath.IsAbs(d) {
+			return d
+		}
+	}
+	return ""
 }
 
 // vmUpdate fans `dotenv-maint update` out over the running VMs. A VM that predates
