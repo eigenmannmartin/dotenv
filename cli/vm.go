@@ -140,7 +140,7 @@ type newOpts struct {
 func splitList(s string) []string { return strings.Fields(strings.ReplaceAll(s, ",", " ")) }
 
 func parseNew(args []string) (*newOpts, error) {
-	o := &newOpts{features: featureSet{}, repo: dotfilesRepo, ref: "main"}
+	o := &newOpts{features: featureSet{}, repo: dotfilesRepo}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		val := func() (string, error) {
@@ -619,7 +619,11 @@ func vmNew(name string, args []string, replacing func()) {
 	}
 	la = append(la, "template://"+template)
 
+	if o.ref == "" {
+		o.ref = hostRef()
+	}
 	fmt.Printf("    size:   %s cpus, %s GiB memory, %s GiB disk ('vm resize %s' changes it later)\n", cpus, memory, disk, name)
+	fmt.Printf("    branch: %s\n", o.ref)
 	if len(mounts) > 0 {
 		fmt.Printf("    mounts: %s\n", strings.Join(mounts, " "))
 	} else {
@@ -676,6 +680,16 @@ func vmNew(name string, args []string, replacing func()) {
 }
 
 const dotfilesRepo = "https://github.com/eigenmannmartin/dotenv.git"
+
+// hostRef is the branch this Mac's checkout is on: a VM gets the dotfiles its `vm` came from.
+func hostRef() string {
+	if d := repoDir(); d != "" {
+		if b, _ := out("git", "-C", d, "symbolic-ref", "--short", "-q", "HEAD"); b != "" {
+			return b
+		}
+	}
+	return "main"
+}
 
 // guestInstall runs in a new VM: fetch this repo and apply it. $STORE is the login
 // store's path, the same in the guest as on the Mac, for dotenv-persist.

@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -464,5 +465,30 @@ func TestLinkTmuxState(t *testing.T) {
 	linkTmuxState(h2, store, "lima-work")
 	if b, _ := os.ReadFile(filepath.Join(h2, ".local/share/tmux/resurrect/last")); string(b) != "state" {
 		t.Fatal("rebuilt VM does not see the save")
+	}
+}
+
+func TestHostRef(t *testing.T) {
+	repo, bin := t.TempDir(), t.TempDir()
+	git := func(a ...string) {
+		t.Helper()
+		if b, err := exec.Command("git", append([]string{"-C", repo, "-c", "user.name=t", "-c", "user.email=t@t"}, a...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", a, err, b)
+		}
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	if got := hostRef(); got != "main" {
+		t.Errorf("no chezmoi: %q", got)
+	}
+	git("init", "-q", "-b", "feature/x")
+	os.Mkdir(filepath.Join(repo, "home"), 0o755)
+	os.WriteFile(filepath.Join(bin, "chezmoi"), []byte("#!/bin/sh\necho '"+repo+"/home'\n"), 0o755)
+	if got := hostRef(); got != "feature/x" {
+		t.Errorf("on a branch: %q", got)
+	}
+	git("commit", "-q", "--allow-empty", "-m", "x")
+	git("checkout", "-q", "--detach")
+	if got := hostRef(); got != "main" {
+		t.Errorf("detached: %q", got)
 	}
 }
