@@ -38,6 +38,7 @@ type opRequest struct {
 
 type opReply struct {
 	Values []string `json:"values,omitempty"`
+	Raw    [][]byte `json:"raw,omitempty"` // the same, byte for byte (a file attachment)
 	Error  string   `json:"error,omitempty"`
 }
 
@@ -155,6 +156,7 @@ func opEnsure(name string) bool {
 		return false
 	}
 	c := exec.Command(self, "vm", "op-serve", name)
+	c.Env = append(os.Environ(), "DOTENV_OP_LEADER=1")
 	c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if c.Start() != nil {
 		return false
@@ -171,11 +173,23 @@ type opHelper struct {
 	name    string
 	turn    chan struct{}        // one request, and so one dialog, at a time
 	waiting atomic.Int32         // requests queued for their turn
-	granted map[string]time.Time // "Allow these for 10 minutes": ref → until
+	granted map[string]time.Time // allowed for 10 minutes: ref → until; "" → the whole scope
 	under   string               // the scope those grants were given under
 }
 
 func opServe(name string) {
+	self, err := selfPath()
+	if err != nil {
+		die("%v", err)
+	}
+	// Without a terminal, op ties 1Password's authorization (Touch ID, then 10 minutes) to
+	// the process just below its session leader. opEnsure starts this as a leader: it
+	// keeps the helper one level down, so that every op the helper runs shares one.
+	if os.Getenv("DOTENV_OP_LEADER") != "" {
+		_ = os.Unsetenv("DOTENV_OP_LEADER")
+		_ = exec.Command(self, "vm", "op-serve", name).Run()
+		return
+	}
 	sock := opHostSock(name)
 	_ = os.MkdirAll(filepath.Dir(sock), 0o700)
 	// One helper per VM: another started at the same moment leaves it to this one.
@@ -190,15 +204,26 @@ func opServe(name string) {
 		die("%v", err)
 	}
 	_ = os.Chmod(sock, 0o600)
+	h := &opHelper{name: name, turn: make(chan struct{}, 1), granted: map[string]time.Time{}}
+	was, _ := os.Stat(self)
 	go func() {
 		for range time.Tick(time.Minute) {
 			if s, _ := opScope(name); len(s) == 0 {
 				_ = os.Remove(sock)
 				os.Exit(0)
 			}
+			// dotenv-tools was updated: go on as the new one, between two requests (the
+			// process stays, and with it 1Password's authorization).
+			if now, err := os.Stat(self); err == nil && was != nil && !os.SameFile(now, was) {
+				select {
+				case h.turn <- struct{}{}:
+					_ = syscall.Exec(self, []string{self, "vm", "op-serve", name}, os.Environ())
+					<-h.turn
+				default:
+				}
+			}
 		}
 	}()
-	h := &opHelper{name: name, turn: make(chan struct{}, 1), granted: map[string]time.Time{}}
 	for {
 		c, err := l.Accept()
 		if err != nil {
@@ -270,13 +295,20 @@ func (h *opHelper) answer(req opRequest, there func() bool) opReply {
 	}
 	now := time.Now().Round(0) // the wall clock: time asleep counts
 	for _, r := range refs {
+		if now.Before(h.granted[""]) {
+			break
+		}
 		if !now.Before(h.granted[r]) {
-			ok, ttl := opApprove(h.name, account, req)
-			if !ok {
+			switch opApprove(h.name, account, scope, req) {
+			case "all":
+				h.granted[""] = now.Add(10 * time.Minute)
+			case "these":
+				for _, r := range refs {
+					h.granted[r] = now.Add(10 * time.Minute)
+				}
+			case "once":
+			default:
 				return opReply{Error: "denied on the Mac"}
-			}
-			for _, r := range refs {
-				h.granted[r] = now.Add(ttl)
 			}
 			break
 		}
@@ -287,9 +319,9 @@ func (h *opHelper) answer(req opRequest, there func() bool) opReply {
 	return opReadAll(account, refs)
 }
 
-// opApprove asks on the Mac; Deny is the default, and no answer in a minute is a no.
-// The dialog: an alert that takes the keyboard — Return allows once, ⌘Return for 10
-// minutes, Esc denies, Tab moves between the buttons (with Keyboard navigation on).
+// opApprove asks on the Mac: "once", "these", "all", or "" (denied; also no answer in time).
+// An alert that takes the keyboard: Return allows once, ⌘Return these refs for 10 minutes,
+// ⇧⌘Return the whole scope for 10 minutes, Esc denies, Tab moves between the buttons.
 const opAlertJS = `ObjC.import('AppKit')
 function run(argv) {
 	const app = $.NSApplication.sharedApplication
@@ -300,61 +332,72 @@ function run(argv) {
 	const key = $.NSImage.imageWithSystemSymbolNameAccessibilityDescription('key.fill', 'op')
 	if (!key.isNil()) a.icon = key
 	a.addButtonWithTitle('Allow once')
-	const ten = a.addButtonWithTitle('Allow for 10 minutes')
-	ten.keyEquivalent = '\r'
-	ten.keyEquivalentModifierMask = 1 << 20
+	const these = a.addButtonWithTitle(argv[2])
+	these.keyEquivalent = '\r'
+	these.keyEquivalentModifierMask = 1 << 20
+	const all = a.addButtonWithTitle('Allow all for 10 minutes')
+	all.keyEquivalent = '\r'
+	all.keyEquivalentModifierMask = (1 << 20) | (1 << 17)
 	a.addButtonWithTitle('Deny').keyEquivalent = '\x1b'
 	a.window.level = 3
 	app.activateIgnoringOtherApps(true)
-	return ['Allow once', 'Allow for 10 minutes', 'Deny'][a.runModal - 1000]
+	return ['once', 'these', 'all'][a.runModal - 1000] || 'deny'
 }`
 
-// Where the alert cannot run (an older macOS), the plain dialog with the same choices.
+// Where the alert cannot run (an older macOS), the plain dialog: three buttons at most.
 const opDialogAS = `on run argv
 	activate
-	display dialog (item 2 of argv) with title (item 1 of argv) buttons {"Deny", "Allow for 10 minutes", "Allow once"} default button "Allow once" cancel button "Deny" giving up after 80
+	display dialog (item 2 of argv) with title (item 1 of argv) buttons {"Deny", item 3 of argv, "Allow once"} default button "Allow once" cancel button "Deny" giving up after 80
 end run`
 
-func opApprove(name, account string, req opRequest) (bool, time.Duration) {
-	shown := func(s string) string { // the VM's own words: one printable line
-		if r := []rune(s); len(r) > 160 {
-			s = string(r[:160]) + "…"
+func opApprove(name, account string, scope []string, req opRequest) string {
+	shown := func(s string) string { // the VM's own words: one short line of letters and ASCII
+		var b strings.Builder
+		for n, r := range []rune(strings.Join(strings.Fields(s), " ")) {
+			if n == 80 {
+				b.WriteString("…")
+				break
+			}
+			if !(r >= ' ' && r <= '~' || unicode.IsLetter(r) || unicode.IsDigit(r)) {
+				r = '?'
+			}
+			b.WriteRune(r)
 		}
-		if !printable(s) {
-			return "(unprintable)"
-		}
-		return s
+		return b.String()
 	}
-	what := "a secret"
+	what, these := "a secret", "Allow this for 10 minutes"
 	if len(req.Refs) > 1 {
-		what = fmt.Sprintf("%d secrets", len(req.Refs))
+		what, these = fmt.Sprintf("%d secrets", len(req.Refs)), "Allow these for 10 minutes"
 	}
 	title := fmt.Sprintf("op · %s wants %s", name, what)
-	info := ""
+	// The refs first: nothing the VM writes can come before them or pass as one of them.
+	info := strings.Join(req.Refs, "\n") + "\n"
 	if req.For != "" {
-		info += "via " + shown(req.For) + "\n"
+		info += "\nvia " + shown(req.For)
 	}
 	if req.Dir != "" {
-		info += "in " + shown(req.Dir) + "\n"
+		info += "\nin " + shown(req.Dir)
 	}
-	info += "\n" + strings.Join(req.Refs, "\n")
+	info += "\n\nall: " + strings.Join(scope, " ")
 	if account != "" {
-		info += "\n\nfrom " + account
+		info += "\nfrom " + account
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	b, err := exec.CommandContext(ctx, "osascript", "-l", "JavaScript", "-e", opAlertJS, title, info).Output()
+	b, err := exec.CommandContext(ctx, "osascript", "-l", "JavaScript", "-e", opAlertJS, title, info, these).Output()
 	if err != nil && ctx.Err() == nil {
-		b, _ = exec.CommandContext(ctx, "osascript", "-e", opDialogAS, title, info).Output()
+		b, _ = exec.CommandContext(ctx, "osascript", "-e", opDialogAS, title, info, these).Output()
 	}
-	switch s := string(b); {
+	switch s := strings.TrimSpace(string(b)); {
 	case ctx.Err() != nil:
-	case strings.Contains(s, "Allow once"):
-		return true, 0
-	case strings.Contains(s, "Allow for 10 minutes"):
-		return true, 10 * time.Minute
+	case s == "once" || strings.Contains(s, "button returned:Allow once"):
+		return "once"
+	case s == "these" || strings.Contains(s, "button returned:"+these):
+		return "these"
+	case s == "all":
+		return "all"
 	}
-	return false, 0
+	return ""
 }
 
 // opReadAll reads every ref with one op call, so at most one Touch ID prompt: op run puts
@@ -388,25 +431,31 @@ func opReadAll(account string, refs []string) opReply {
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	b, err := cmd.Output()
-	var vals []string
-	if err != nil || json.Unmarshal(b, &vals) != nil || len(vals) != len(refs) {
+	var d struct{ Raw [][]byte }
+	if err != nil || json.Unmarshal(b, &d) != nil || len(d.Raw) != len(refs) {
 		msg := "op on the Mac failed"
 		if l := strings.TrimSpace(strings.SplitN(stderr.String(), "\n", 2)[0]); l != "" {
 			msg += ": " + l
 		}
 		return opReply{Error: msg}
 	}
-	return opReply{Values: vals}
+	rep := opReply{Raw: d.Raw}
+	for _, v := range d.Raw {
+		rep.Values = append(rep.Values, string(v))
+	}
+	return rep
 }
 
 // opDump runs under op run (opReadAll).
 func opDump(n string) {
 	k, _ := strconv.Atoi(n)
-	vals := make([]string, k)
-	for i := range vals {
-		vals[i] = os.Getenv(fmt.Sprintf("DOTENV_OP_%d", i))
+	var d struct {
+		Raw [][]byte `json:"raw"` // base64 in JSON: the bytes as they are
 	}
-	_ = json.NewEncoder(os.Stdout).Encode(vals)
+	for i := 0; i < k; i++ {
+		d.Raw = append(d.Raw, []byte(os.Getenv(fmt.Sprintf("DOTENV_OP_%d", i))))
+	}
+	_ = json.NewEncoder(os.Stdout).Encode(d)
 }
 
 // opFor is the command that asks, for the Mac's dialog.
@@ -440,7 +489,13 @@ func opForwarded(refs ...string) ([]string, error) {
 	}
 	defer c.Close()
 	_ = c.SetDeadline(time.Now().Add(6 * time.Minute))
-	if err := json.NewEncoder(c).Encode(opRequest{Refs: refs, For: what, Dir: tilde(dir)}); err != nil {
+	cut := func(s string) string { // the Mac shows 80 characters; a long command line must not cost the request
+		if r := []rune(s); len(r) > 200 {
+			return string(r[:200])
+		}
+		return s
+	}
+	if err := json.NewEncoder(c).Encode(opRequest{Refs: refs, For: cut(what), Dir: cut(tilde(dir))}); err != nil {
 		return nil, err
 	}
 	var r opReply
@@ -449,6 +504,12 @@ func opForwarded(refs ...string) ([]string, error) {
 	}
 	if r.Error != "" {
 		return nil, errors.New(r.Error)
+	}
+	if len(r.Raw) == len(refs) {
+		r.Values = nil
+		for _, v := range r.Raw {
+			r.Values = append(r.Values, string(v))
+		}
 	}
 	if len(r.Values) != len(refs) {
 		return nil, errors.New("a short answer from the Mac")

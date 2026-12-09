@@ -157,10 +157,11 @@ secrets token                     # paste this box's service-account token (hidd
   'op://Private/GitHub/token'` lets `work` ask for exactly that (`/*` covers everything
   below it); anything else is refused on the Mac before op runs. A request shows an alert
   on the Mac with the VM, what asks there (an `op` command, `secrets`, or a `.envrc`), its
-  directory and the refs: Return allows once, ⌘Return for 10 minutes (those refs only,
-  and only until the scope changes), Esc denies; Tab moves between the buttons, as
-  `chezmoi apply` turns on macOS Keyboard navigation. 1Password's own Touch ID prompt
-  comes on top. `use_op` and `secrets run` ask once for all their refs (`secrets run`
+  directory and the refs: Return allows once, ⌘Return those refs for 10 minutes, ⇧⌘Return
+  the whole scope for 10 minutes (either only until the scope changes), Esc denies; Tab
+  moves between the buttons, as `chezmoi apply` turns on macOS Keyboard navigation.
+  1Password's own Touch ID prompt comes on top, at most once per 10 minutes of use.
+  `use_op` and `secrets run` ask once for all their refs (`secrets run`
   does not mask values in its output here). No token or session enters the VM: it
   reaches the Mac through the ssh connection that `vm` keeps open to it. The account is
   the one `OP_ACCOUNT` names when you run `vm op`, else op's default. `vm op work` shows
@@ -172,8 +173,8 @@ secrets token                     # paste this box's service-account token (hidd
 
 direnv's `use_op`, every `secrets` command and `op` itself use whichever the VM has, so
 scripts written for op run unchanged: with a token `op` is the real 1Password CLI; through
-the Mac, `op read`, `op run`, `op inject` and `op whoami` work (no masking), and other op
-commands say they need a token.
+the Mac, `op read`, `op run`, `op inject` and `op whoami` work (no masking; templates and
+env files as op reads them), and other op commands say they need a token.
 
 ## The tools
 

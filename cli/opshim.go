@@ -7,26 +7,33 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
+	"strconv"
 	"strings"
+	"syscall"
 )
 
 const opShimUsage = `op — in this VM, the Mac's 1Password (on the Mac: vm op <name> 'op://Vault/*'),
 each read confirmed there. Served here:
 
-  op read [-n] [-o file [-f]] op://vault/item/field
-  op run [--env-file file]… [--no-masking] -- cmd…   env values that are op:// refs, resolved
-  op inject [-i in] [-o out [-f]]                  {{ op://… }} in a template, resolved
-  op whoami | op signin                            does the Mac answer
+  op read [-n] [-o file [-f] [--file-mode 0600]] op://vault/item/field
+  op run [--env-file file]… [--no-masking] -- cmd…   op:// refs in the environment and env files
+  op inject [-i in] [-o out [-f] [--file-mode 0600]]  {{ op://… }} and op://… in a template
+  op whoami | op signin                              does the Mac answer
 
 Output is not masked. With a service-account token here ('secrets token'), op is the
 real 1Password CLI, every command of it.
 `
 
-// realOp is the 1Password CLI itself: the first op on PATH that is not this binary.
+// realOp is the 1Password CLI itself: the first op on PATH that is not this binary. Only
+// absolute directories: an op found through "" or "." would be looked up again by name.
 func realOp() string {
 	self, _ := os.Executable()
 	self, _ = filepath.EvalSymlinks(self)
 	for _, d := range filepath.SplitList(os.Getenv("PATH")) {
+		if !filepath.IsAbs(d) {
+			continue
+		}
 		p := filepath.Join(d, "op")
 		if r, err := filepath.EvalSymlinks(p); err == nil && r != self {
 			if fi, err := os.Stat(r); err == nil && fi.Mode().IsRegular() && fi.Mode()&0o111 != 0 {
@@ -37,26 +44,55 @@ func realOp() string {
 	return ""
 }
 
-var injectRef = regexp.MustCompile(`\{\{\s*(op://[^}]+?)\s*\}\}`)
+// op's global flags, and whether each takes a value; they may stand anywhere before --.
+var opGlobals = map[string]bool{"--account": true, "--config": true, "--encoding": true, "--format": true,
+	"--session": true, "--cache": false, "--debug": false, "--iso-timestamps": false, "--no-color": false}
 
 func opMain(args []string) {
 	opFor = strings.TrimSpace("op " + strings.Join(args, " "))
+	cmd, rest, dash := "", []string{}, len(args)
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			dash = i
+			rest = append(rest, args[i:]...)
+			break
+		}
+		if takes, ok := opGlobals[strings.SplitN(a, "=", 2)[0]]; ok {
+			if takes && !strings.Contains(a, "=") {
+				i++
+			}
+		} else if cmd == "" && !strings.HasPrefix(a, "-") {
+			cmd = a
+		} else {
+			rest = append(rest, a)
+		}
+	}
 	if os.Getenv("OP_SERVICE_ACCOUNT_TOKEN") != "" || exists(opTokenFile()) || !opSockMine() {
 		needOp() // installs op when missing, and dies when there is nothing to sign in with
+		if cmd == "run" && len(opEnv) > 0 && dash < len(args) {
+			// What op runs must not get the token from the file (as with secrets run).
+			args = append(args[:dash+1:dash+1], append([]string{"env", "-u", "OP_SERVICE_ACCOUNT_TOKEN"}, args[dash+1:]...)...)
+		}
 		execReplace(opEnv, realOp(), args...)
 	}
-	// op's global flags: the account is the one the Mac's scope names.
-	for len(args) > 0 && strings.HasPrefix(args[0], "--") && args[0] != "--" {
-		if args[0] == "--account" && len(args) > 1 {
-			args = args[1:]
+	args = rest
+	for _, a := range args {
+		if a == "--" {
+			break
 		}
-		args = args[1:]
+		if a == "-h" || a == "--help" {
+			cmd = "help"
+		}
+		if cmd == "" && (a == "-v" || a == "--version") {
+			fmt.Println("2 (dotenv-tools: op read, run and inject through the Mac's 1Password)")
+			return
+		}
 	}
-	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
+	if cmd == "" || cmd == "help" {
 		fmt.Print(opShimUsage)
 		return
 	}
-	cmd, args := args[0], args[1:]
 	flag := func(i *int, names ...string) (string, bool) {
 		a := args[*i]
 		for _, n := range names {
@@ -70,7 +106,11 @@ func opMain(args []string) {
 		}
 		return "", false
 	}
-	read := func(refs ...string) []string {
+	read := func(refs []string) map[string]string {
+		val := map[string]string{}
+		if len(refs) == 0 {
+			return val
+		}
 		for _, r := range refs {
 			if !validRef(r) {
 				die("'%s' is not a secret reference (op://vault/item/field)", r)
@@ -80,14 +120,33 @@ func opMain(args []string) {
 		if err != nil {
 			die("%v", err)
 		}
-		return vals
+		for i, v := range vals {
+			val[refs[i]] = v
+		}
+		return val
 	}
 	var outFile string
-	force := false
+	force, mode := false, os.FileMode(0o600)
+	fileFlag := func(i *int) bool { // -o, -f and --file-mode of read and inject
+		if v, ok := flag(i, "-o", "--out-file"); ok {
+			outFile = v
+		} else if v, ok := flag(i, "--file-mode"); ok {
+			m, err := strconv.ParseUint(v, 8, 32)
+			if err != nil || m > 0o777 {
+				die("--file-mode %s: an octal mode such as 0600", v)
+			}
+			mode = os.FileMode(m)
+		} else if args[*i] == "-f" || args[*i] == "--force" {
+			force = true
+		} else {
+			return false
+		}
+		return true
+	}
 	write := func(data string) {
 		if outFile == "" {
 			fmt.Print(data)
-		} else if err := writeFileAtomic(outFile, []byte(data), 0o600); err != nil {
+		} else if err := writeFileAtomic(outFile, []byte(data), mode); err != nil {
 			die("%v", err)
 		}
 	}
@@ -109,19 +168,15 @@ func opMain(args []string) {
 		var ref string
 		nl := "\n"
 		for i := 0; i < len(args); i++ {
-			if v, ok := flag(&i, "-o", "--out-file"); ok {
-				outFile = v
+			if fileFlag(&i) {
 				continue
 			}
-			switch a := args[i]; a {
-			case "-n", "--no-newline":
+			switch a := args[i]; {
+			case a == "-n" || a == "--no-newline":
 				nl = ""
-			case "-f", "--force":
-				force = true
+			case strings.HasPrefix(a, "-") || ref != "":
+				die("op read: unexpected '%s' (op --help)", a)
 			default:
-				if strings.HasPrefix(a, "-") || ref != "" {
-					die("op read: unexpected '%s' (op --help)", a)
-				}
 				ref = a
 			}
 		}
@@ -129,9 +184,13 @@ func opMain(args []string) {
 			die("op read: which op://vault/item/field?")
 		}
 		noClobber()
-		write(read(ref)[0] + nl)
+		v := read([]string{ref})[ref]
+		if outFile == "" { // a file gets the value as it is: an attachment stays intact
+			v += nl
+		}
+		write(v)
 	case "run":
-		var files, names, refs []string
+		var files []string
 		i := 0
 		for ; i < len(args) && args[i] != "--"; i++ {
 			if v, ok := flag(&i, "--env-file"); ok {
@@ -151,59 +210,57 @@ func opMain(args []string) {
 			k, v, _ := strings.Cut(kv, "=")
 			env[k] = v
 		}
+		fromFile := map[string]bool{}
 		for _, f := range files {
 			b, err := os.ReadFile(f)
 			if err != nil {
 				die("%v", err)
 			}
-			for _, l := range lines(string(b)) {
-				k, v, ok := strings.Cut(strings.TrimPrefix(l, "export "), "=")
-				if !ok {
-					continue
-				}
-				v = strings.TrimSpace(v)
-				if len(v) >= 2 && (v[0] == '"' || v[0] == '\'') && v[len(v)-1] == v[0] {
-					v = v[1 : len(v)-1]
-				}
-				env[strings.TrimSpace(k)] = v
+			for _, k := range opEnvFile(f, string(b), env) {
+				fromFile[k] = true
 			}
 		}
+		// A value that is a ref, from the environment or a file; template syntax in a
+		// value from a file.
+		ts, refs := map[string]opTmpl{}, []string{}
 		for k, v := range env {
+			t := opTmpl{}
 			if strings.HasPrefix(v, "op://") {
-				names, refs = append(names, k), append(refs, v)
+				t = opTmpl{{opVars(v, lookFold(env)), true}}
+			} else if fromFile[k] {
+				t = parseTmpl(v, lookFold(env))
+			}
+			if r := t.refs(); len(r) > 0 {
+				ts[k] = t
+				for _, x := range r {
+					if !contains(refs, x) {
+						refs = append(refs, x)
+					}
+				}
 			}
 		}
-		if len(refs) > 0 {
-			for j, v := range read(refs...) {
-				env[names[j]] = v
-			}
-		}
+		sort.Strings(refs)
+		val := read(refs)
 		var list []string
 		for k, v := range env {
+			if t, ok := ts[k]; ok {
+				v = t.render(val)
+			}
 			list = append(list, k+"="+v)
 		}
 		path, err := exec.LookPath(args[i])
 		if err != nil {
 			die("%s not found", args[i])
 		}
-		c := exec.Command(path, args[i+1:]...)
-		c.Env, c.Stdin, c.Stdout, c.Stderr = list, os.Stdin, os.Stdout, os.Stderr
-		if err := c.Run(); err != nil {
-			if ee, ok := err.(*exec.ExitError); ok {
-				os.Exit(ee.ExitCode())
-			}
-			die("%v", err)
-		}
+		// The command takes this process's place: its signals, terminal and exit status.
+		err = syscall.Exec(path, args[i:], list)
+		die("could not run %s: %v", args[i], err)
 	case "inject":
 		var in string
 		for i := 0; i < len(args); i++ {
 			if v, ok := flag(&i, "-i", "--in-file"); ok {
 				in = v
-			} else if v, ok := flag(&i, "-o", "--out-file"); ok {
-				outFile = v
-			} else if args[i] == "-f" || args[i] == "--force" {
-				force = true
-			} else {
+			} else if !fileFlag(&i) {
 				die("op inject: unexpected '%s' (op --help)", args[i])
 			}
 		}
@@ -221,23 +278,163 @@ func opMain(args []string) {
 		if err != nil {
 			die("%v", err)
 		}
-		var refs []string
-		for _, m := range injectRef.FindAllStringSubmatch(string(b), -1) {
-			if !contains(refs, m[1]) {
-				refs = append(refs, m[1])
-			}
+		env := map[string]string{}
+		for _, kv := range os.Environ() {
+			k, v, _ := strings.Cut(kv, "=")
+			env[k] = v
 		}
-		text := string(b)
-		if len(refs) > 0 {
-			val := map[string]string{}
-			for j, v := range read(refs...) {
-				val[refs[j]] = v
-			}
-			text = injectRef.ReplaceAllStringFunc(text, func(m string) string { return val[injectRef.FindStringSubmatch(m)[1]] })
-		}
-		write(text)
+		t := parseTmpl(string(b), lookFold(env))
+		write(t.render(read(t.refs())))
 	default:
 		die("op %s: not through the Mac's 1Password — it serves read, run, inject and whoami (op --help); "+
 			"for every op command give this VM a service-account token: secrets token", cmd)
 	}
+}
+
+// op's template syntax: {{ op://… }} (padded or not; {{ "…" }} is literal text), or
+// op://… on its own — not after a letter, digit, - + \ or ., and up to the first character
+// other than those, ? _ and / — with $VAR, ${VAR} and ${VAR:-default} in the ref.
+var (
+	tmplRef = regexp.MustCompile(`\{\{\s*("(?:[^"\\]|\\.)*"|op://.*?)\s*\}\}|(^|[^A-Za-z0-9+\\.-])(op://(?:[A-Za-z0-9?_./-]|\$[A-Za-z_]\w*|\$\{[^}]*\})+)`)
+	tmplVar = regexp.MustCompile(`\$(?:([A-Za-z_]\w*)|\{\s*([A-Za-z_]\w*)\s*(?::-([^}]*))?\})`)
+)
+
+// opTmpl is text cut into literal parts and the refs that fill the others.
+type opTmpl []opPart
+
+type opPart struct {
+	text string
+	ref  bool
+}
+
+func parseTmpl(s string, look func(string) (string, bool)) opTmpl {
+	t, last := opTmpl{}, 0
+	for _, m := range tmplRef.FindAllStringSubmatchIndex(s, -1) {
+		start, text, ref := m[0], "", true
+		switch {
+		case m[2] >= 0 && s[m[2]] == '"':
+			text, ref = strings.ReplaceAll(s[m[2]+1:m[3]-1], `\"`, `"`), false
+		case m[2] >= 0:
+			text = opVars(s[m[2]:m[3]], look)
+		default: // the character before op:// stays
+			start, text = m[6], opVars(s[m[6]:m[7]], look)
+		}
+		t = append(t, opPart{s[last:start], false}, opPart{text, ref})
+		last = m[1]
+	}
+	return append(t, opPart{s[last:], false})
+}
+
+func (t opTmpl) refs() (refs []string) {
+	for _, p := range t {
+		if p.ref && !contains(refs, p.text) {
+			refs = append(refs, p.text)
+		}
+	}
+	return refs
+}
+
+func (t opTmpl) render(val map[string]string) string {
+	var b strings.Builder
+	for _, p := range t {
+		if p.ref {
+			b.WriteString(val[p.text])
+		} else {
+			b.WriteString(p.text)
+		}
+	}
+	return b.String()
+}
+
+// opVars expands $VAR, ${VAR} and ${VAR:-default}; an unset one without a default is empty.
+func opVars(s string, look func(string) (string, bool)) string {
+	return tmplVar.ReplaceAllStringFunc(s, func(m string) string {
+		g := tmplVar.FindStringSubmatch(m)
+		if v, ok := look(g[1] + g[2]); ok {
+			return v
+		}
+		return g[3]
+	})
+}
+
+// lookFold: template variables are case-insensitive.
+func lookFold(env map[string]string) func(string) (string, bool) {
+	return func(n string) (string, bool) {
+		if v, ok := env[n]; ok {
+			return v, true
+		}
+		for k, v := range env {
+			if strings.EqualFold(k, n) {
+				return v, true
+			}
+		}
+		return "", false
+	}
+}
+
+// opEnvFile reads KEY=VALUE lines into env as op run reads an env file: # comments, inline
+// after a space too; a value in quotes may span lines and keeps its spaces; \ escapes a
+// character; $VAR and ${VAR} take the environment and earlier lines, but not in single
+// quotes. It returns the keys it set.
+func opEnvFile(name, src string, env map[string]string) (keys []string) {
+	look := func(n string) (string, bool) { v, ok := env[n]; return v, ok }
+	for src != "" {
+		var l string
+		l, src, _ = strings.Cut(src, "\n")
+		k, v, ok := strings.Cut(strings.TrimSpace(l), "=")
+		if k = strings.TrimSpace(strings.TrimPrefix(k, "export ")); !ok || k == "" || k[0] == '#' {
+			continue
+		}
+		v = strings.TrimSpace(v)
+		if v != "" && (v[0] == '"' || v[0] == '\'') {
+			q, i := v[0], 1
+			for {
+				for ; i < len(v) && v[i] != q; i++ {
+					if v[i] == '\\' && q == '"' {
+						i++
+					}
+				}
+				if i < len(v) {
+					break
+				}
+				if src == "" {
+					die("%s: the value of %s has no closing %c", name, k, q)
+				}
+				l, src, _ = strings.Cut(src, "\n")
+				v += "\n" + l
+			}
+			if v = v[1:i]; q == '"' {
+				v = opExpand(v, look)
+			}
+		} else {
+			for i := 1; i < len(v); i++ {
+				if v[i] == '#' && (v[i-1] == ' ' || v[i-1] == '\t') {
+					v = strings.TrimSpace(v[:i])
+					break
+				}
+			}
+			v = opExpand(v, look)
+		}
+		env[k] = v
+		keys = append(keys, k)
+	}
+	return keys
+}
+
+// opExpand: \x is x, and $VAR / ${VAR} / ${VAR:-default} are expanded.
+func opExpand(s string, look func(string) (string, bool)) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			i++
+		} else if s[i] == '$' {
+			if m := tmplVar.FindStringIndex(s[i:]); m != nil && m[0] == 0 {
+				b.WriteString(opVars(s[i:i+m[1]], look))
+				i += m[1] - 1
+				continue
+			}
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
 }

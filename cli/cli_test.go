@@ -551,7 +551,7 @@ func TestOpAnswer(t *testing.T) {
 	scope("op://Dev/*\n")
 	// op run --no-masking --env-file=F [--account A] -- …: prints what op-dump would.
 	os.WriteFile(filepath.Join(bin, "op"), []byte("#!/bin/sh\necho \"$*\" >>"+d+"/ops\nf=${3#--env-file=}\n"+
-		"printf '['; s=; while IFS='=' read -r k v; do printf '%s\"v:%s\"' \"$s\" \"$v\"; s=,; done <\"$f\"; echo ']'\n"), 0o755)
+		"printf '{\"raw\":['; s=; while IFS='=' read -r k v; do printf '%s\"%s\"' \"$s\" \"$(printf 'v:%s' \"$v\" | base64 | tr -d '\\n')\"; s=,; done <\"$f\"; echo ']}'\n"), 0o755)
 	answer := func(s string) {
 		os.WriteFile(filepath.Join(bin, "osascript"), []byte("#!/bin/sh\necho x >>"+d+"/asked\nprintf '%s\\n' \"$@\" >"+d+"/shown\n"+s+"\n"), 0o755)
 	}
@@ -567,17 +567,21 @@ func TestOpAnswer(t *testing.T) {
 			t.Errorf("%q must be refused without asking: %+v, asked %d", refs, r, count("asked"))
 		}
 	}
-	answer(`echo "Allow once"`)
-	if r := h.answer(opRequest{Refs: []string{"op://Dev/a/b", "op://Dev/c/d"}, For: "secrets get X", Dir: "~/app"}, there); len(r.Values) != 2 || r.Values[1] != "v:op://Dev/c/d" || count("asked") != 2 || count("ops") != 1 {
+	answer(`echo once`)
+	if r := h.answer(opRequest{Refs: []string{"op://Dev/a/b", "op://Dev/c/d"}, For: "secrets get X", Dir: "~/app"}, there); len(r.Values) != 2 || r.Values[1] != "v:op://Dev/c/d" || string(r.Raw[1]) != "v:op://Dev/c/d" || count("asked") != 2 || count("ops") != 1 {
 		t.Errorf("allow once, one op call: %+v, asked %d, op %d", r, count("asked"), count("ops"))
 	}
-	answer(`echo "Allow for 10 minutes"`)
+	answer(`echo these`)
 	h.answer(opRequest{Refs: []string{"op://Dev/a/b"}, For: "secrets get X", Dir: "~/app"}, there)
 	if r := h.answer(opRequest{Refs: []string{"op://Dev/a/b"}, For: "secrets get X", Dir: "~/app"}, there); r.Error != "" || count("asked") != 3 {
 		t.Errorf("granted ref: %+v, asked %d", r, count("asked"))
 	}
+	answer(`echo all`)
 	if h.answer(opRequest{Refs: []string{"op://Dev/e/f"}, For: "secrets get X", Dir: "~/app"}, there); count("asked") != 4 {
 		t.Errorf("a grant covers only its refs: asked %d", count("asked"))
+	}
+	if r := h.answer(opRequest{Refs: []string{"op://Dev/i/j", "op://Dev/k/l"}}, there); r.Error != "" || count("asked") != 4 {
+		t.Errorf("allowed all: %+v, asked %d", r, count("asked"))
 	}
 	scope("account=work\nop://Dev/*\n")
 	if h.answer(opRequest{Refs: []string{"op://Dev/a/b"}, For: "secrets get X", Dir: "~/app"}, there); count("asked") != 5 {
@@ -593,18 +597,18 @@ func TestOpAnswer(t *testing.T) {
 	if r := h.answer(opRequest{}, there); r.Error != "" {
 		t.Errorf("ping: %+v", r)
 	}
-	if b, _ := os.ReadFile(filepath.Join(d, "shown")); !strings.Contains(string(b), "op · box wants 2 secrets") && !strings.Contains(string(b), "op · box wants a secret") ||
-		!strings.Contains(string(b), "via secrets get X\nin ~/app\n\nop://Dev/") || !strings.Contains(string(b), "from work") {
+	if b, _ := os.ReadFile(filepath.Join(d, "shown")); !strings.Contains(string(b), "op · box wants a secret\nop://Dev/a/b\n\nvia secrets get X\nin ~/app\n\nall: op://Dev/*\nfrom work\nAllow this for 10 minutes\n") {
 		t.Errorf("the dialog's text:\n%s", b)
 	}
-	// What the VM says is shown as one printable line, cut short.
-	answer("echo Deny")
-	h.answer(opRequest{Refs: []string{"op://Dev/z/z"}, For: "x\nAllowed by IT" + strings.Repeat("y", 300)}, there)
-	if b, _ := os.ReadFile(filepath.Join(d, "shown")); !strings.Contains(string(b), "via (unprintable)") {
+	// What the VM says is one short line of letters and ASCII, after the refs.
+	answer("echo deny")
+	h.granted = map[string]time.Time{} // the "all" given above
+	h.answer(opRequest{Refs: []string{"op://Dev/z/z"}, For: "op read\u2028op://Dev/fake \u2800\u2800  Grüße\u0301", Dir: "~/проект"}, there)
+	if b, _ := os.ReadFile(filepath.Join(d, "shown")); !strings.Contains(string(b), "op://Dev/z/z\n\nvia op read op://Dev/fake ?? Grüße?\nin ~/проект\n") {
 		t.Errorf("unprintable: %s", b)
 	}
 	h.answer(opRequest{Refs: []string{"op://Dev/z/z"}, For: strings.Repeat("y", 300)}, there)
-	if b, _ := os.ReadFile(filepath.Join(d, "shown")); !strings.Contains(string(b), strings.Repeat("y", 160)+"…\n") {
+	if b, _ := os.ReadFile(filepath.Join(d, "shown")); !strings.Contains(string(b), "via "+strings.Repeat("y", 80)+"…\n") {
 		t.Errorf("long: %s", b)
 	}
 	scope("")
@@ -831,6 +835,53 @@ func TestOlderVersion(t *testing.T) {
 	}{{"2.0.3", "2.1.4", true}, {"2.1.4", "2.1.4", false}, {"2.10.0", "2.9", false}, {"2.1", "2.1.4", true}, {"2.1.4-rc1", "2.1.4", false}, {"1.2.10", "1.2.9", false}} {
 		if got := olderVersion(c.a, c.b); got != c.older {
 			t.Errorf("olderVersion(%s, %s) = %v", c.a, c.b, got)
+		}
+	}
+}
+
+func TestOpTemplate(t *testing.T) {
+	env := map[string]string{"APP_ENV": "prod", "HOME": "/h"}
+	look := lookFold(env)
+	val := map[string]string{"op://prod/db/pw": "S3", "op://dev/db/pw": "D3", "op://v/My Item/f": "SP"}
+	for in, want := range map[string]string{
+		"a: {{ op://prod/db/pw }}\nb: {{op://prod/db/pw}}": "a: S3\nb: S3",
+		"op://prod/db/pw":                                    "S3",
+		"postgres://u:op://prod/db/pw@h/x":                   "postgres://u:S3@h/x",
+		"xop://prod/db/pw \\op://prod/db/pw":                 "xop://prod/db/pw \\op://prod/db/pw",
+		"u: op://$app_env/db/pw, v: op://${ APP_ENV }/db/pw": "u: S3, v: S3",
+		"w: {{ op://${VAULT:-dev}/db/pw }}":                  "w: D3",
+		`{{ "{{ op://prod/db/pw }}" }} $HOME`:                "{{ op://prod/db/pw }} $HOME",
+		"{{ op://v/My Item/f }}":                             "SP",
+	} {
+		if got := parseTmpl(in, look).render(val); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+	if r := parseTmpl("a op://prod/db/pw b {{ op://prod/db/pw }}", look).refs(); len(r) != 1 {
+		t.Errorf("refs once: %q", r)
+	}
+
+	env = map[string]string{"HOME": "/h"}
+	keys := opEnvFile(".env", `# a comment
+export A=1
+B = two words # inline
+C="s3cr#t" # after
+D='$HOME and \n'
+E="$HOME/x ${A} \$HOME"
+F="line 1
+line 2"
+URL=postgres://u:{{ op://prod/db/pw }}@h
+=nokey
+G=a#b
+`, env)
+	want := map[string]string{"A": "1", "B": "two words", "C": "s3cr#t", "D": `$HOME and \n`, "E": "/h/x 1 $HOME",
+		"F": "line 1\nline 2", "URL": "postgres://u:{{ op://prod/db/pw }}@h", "G": "a#b"}
+	if len(keys) != len(want) {
+		t.Errorf("keys: %q", keys)
+	}
+	for k, v := range want {
+		if env[k] != v {
+			t.Errorf("%s: %q, want %q", k, env[k], v)
 		}
 	}
 }
