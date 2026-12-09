@@ -64,7 +64,7 @@
             "parse_kubeconfig": true,
             "display_error": false
           },
-          "template": "{{ if .Context }}⎈ {{ .Context }}{{ if .Namespace }}:{{ .Namespace }}{{ end }} {{ end }}"
+          "template": "{{ if .Context }}󱃾 {{ .Context }}{{ if .Namespace }}:{{ .Namespace }}{{ end }} {{ end }}"
         },
         {
           "style": "plain",
