@@ -23,14 +23,17 @@ func mustParse(t *testing.T, args ...string) *newOpts {
 func TestProfilesCombineInCanonicalOrder(t *testing.T) {
 	a := mustParse(t, "--profile", "vpn", "--profile", "k8s").features.canonical()
 	b := mustParse(t, "--profile", "k8s, vpn").features.canonical()
-	if a != b || a != "core,devlite,k8s,vpn" {
+	if a != b || a != "core,dev,k8s,vpn" {
 		t.Fatalf("got %q and %q", a, b)
 	}
 	if got := mustParse(t).features.canonical(); got != "core" {
 		t.Fatalf("default features = %q", got)
 	}
-	if got := mustParse(t, "-p", "op").features.canonical(); got != "core,op" {
-		t.Fatalf("op profile = %q", got)
+	if got := mustParse(t, "-p", "min,devlite,op").features.canonical(); got != "core,dev" {
+		t.Fatalf("retired profiles = %q", got)
+	}
+	if got := mustParse(t, "-p", "vpn").features.canonical(); got != "core,vpn" {
+		t.Fatalf("vpn is a lean proxy box: %q", got)
 	}
 }
 
@@ -50,9 +53,9 @@ func TestAgentVMsAreIsolatedByDefault(t *testing.T) {
 	if ai.logins != "own" || ai.agent != "off" {
 		t.Fatalf("ai: logins=%s agent=%s", ai.logins, ai.agent)
 	}
-	plain := mustParse(t, "--profile", "devlite")
+	plain := mustParse(t, "--profile", "dev")
 	if plain.logins != "shared" || plain.agent != "on" {
-		t.Fatalf("devlite: logins=%s agent=%s", plain.logins, plain.agent)
+		t.Fatalf("dev: logins=%s agent=%s", plain.logins, plain.agent)
 	}
 	// each half opts back in on its own
 	o := mustParse(t, "--profile", "ai", "--logins", "shared")
@@ -72,10 +75,10 @@ func TestAutoSize(t *testing.T) {
 		want     vmSize
 	}{
 		{"core", 10, 32, vmSize{2, 2, 20}},
-		{"core,devlite,ai", 10, 32, vmSize{4, 8, 60}},
-		{"core,devlite,dev,ai,docker", 10, 32, vmSize{4, 8, 80}},
-		{"core,devlite,ai", 2, 8, vmSize{2, 4, 60}}, // capped to the host
-		{"core,devlite,ai", 0, 0, vmSize{4, 8, 60}}, // host unknown: no cap
+		{"core,dev,ai", 10, 32, vmSize{4, 8, 60}},
+		{"core,dev,ai,docker", 10, 32, vmSize{4, 8, 80}},
+		{"core,dev,ai", 2, 8, vmSize{2, 4, 60}}, // capped to the host
+		{"core,dev,ai", 0, 0, vmSize{4, 8, 60}}, // host unknown: no cap
 	}
 	for _, c := range cases {
 		f := featureSet{}

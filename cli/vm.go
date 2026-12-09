@@ -32,8 +32,8 @@ const vmUsage = `vm — purpose-built Lima VMs from this dotfiles repo. Runs on 
   vm proxy open <name> [url]            …and a Chrome window that uses it
   vm proxy autostart <name> [port] | autostart off <name> | status | stop [name]
 
-Profiles: min | devlite | dev | k8s | vpn | ai | docker | op | full — they combine, and
-set the size (min 2 cpu/2 GiB/20 GiB … docker 4/8/80), capped to this Mac.
+Profiles: dev | k8s | vpn | ai | docker — they combine; all but vpn bring dev (the editor).
+No profile: the shell alone, 2 cpu/2 GiB/20 GiB; docker 4/8/80. Capped to this Mac.
 
 The Mac's home is NOT shared: --mount what a VM needs; ~/.config/dotenv/vm-mounts lists
 the directories every VM gets.
@@ -46,21 +46,15 @@ your gh token or your keys. Everything else shares one store and gets the agent.
 // ---- features and sizes ----------------------------------------------------------
 
 // Order matters: canonical() emits in this order, so two equivalent invocations freeze
-// the same DOTENV_FEATURES. Keep in sync with home/.chezmoi.toml.tmpl.
-var knownFeatures = []string{"core", "devlite", "dev", "k8s", "vpn", "ai", "docker", "op"}
+// the same DOTENV_FEATURES. $known in home/.chezmoi.toml.tmpl is this list plus the retired
+// devlite and op, which older Macs and records still send.
+var knownFeatures = []string{"core", "dev", "k8s", "vpn", "ai", "docker"}
 
+// A profile is its own feature plus dev; vpn is a lean proxy box. min, devlite, op and
+// full are retired names, kept so old records still rebuild.
 var profiles = map[string][]string{
-	"min":     {"core"},
-	"devlite": {"core", "devlite"},
-	"dev":     {"core", "devlite", "dev"},
-	"k8s":     {"core", "devlite", "k8s"},
-	"vpn":     {"core", "devlite", "vpn"},
-	// ai brings devlite with it: both CLIs install through npm, which devlite provides.
-	"ai":     {"core", "devlite", "ai"},
-	"docker": {"core", "devlite", "dev", "docker"},
-	// The 1Password CLI needs nothing from devlite, so `op` alone stays a small box.
-	"op":   {"core", "op"},
-	"full": knownFeatures,
+	"dev": {"dev"}, "k8s": {"dev", "k8s"}, "vpn": {"vpn"}, "ai": {"dev", "ai"}, "docker": {"dev", "docker"},
+	"min": {}, "op": {}, "devlite": {"dev"}, "full": knownFeatures,
 }
 
 type vmSize struct{ cpus, mem, disk int }
@@ -68,9 +62,8 @@ type vmSize struct{ cpus, mem, disk int }
 // Lima defaults to 4/4/100 for everything; a VM gets the max per column over its
 // features. Disks are sparse but cannot shrink, so these start small.
 var sizes = map[string]vmSize{
-	"core": {2, 2, 20}, "op": {2, 2, 20},
-	"devlite": {2, 4, 30}, "vpn": {2, 4, 30},
-	"dev": {2, 4, 40}, "k8s": {2, 4, 40},
+	"core": {2, 2, 20}, "vpn": {2, 2, 20},
+	"dev": {2, 4, 30}, "k8s": {2, 4, 30},
 	"ai":     {4, 8, 60},
 	"docker": {4, 8, 80},
 }
@@ -80,7 +73,7 @@ type featureSet map[string]bool
 func (f featureSet) addProfile(name string) error {
 	feats, ok := profiles[name]
 	if !ok {
-		return fmt.Errorf("unknown profile '%s' (min|devlite|dev|k8s|vpn|ai|docker|op|full)", name)
+		return fmt.Errorf("unknown profile '%s' (dev|k8s|vpn|ai|docker)", name)
 	}
 	for _, x := range feats {
 		f[x] = true
@@ -207,9 +200,7 @@ func parseNew(args []string) (*newOpts, error) {
 			return nil, err
 		}
 	}
-	if len(o.features) == 0 {
-		o.features["core"] = true // no flags at all -> the cheapest useful box
-	}
+	o.features["core"] = true
 	// An agent box is isolated unless told otherwise: its own login store, and no
 	// forwarded SSH agent (which would offer the guest every key in 1Password).
 	isolated := o.features["ai"]
@@ -675,6 +666,12 @@ func vmNew(name string, args []string, replacing func()) {
 	sa := append([]string{"-F", vmSSHConfig(name), "-o", "ControlPath=none", "-T"}, sshKeepalive...)
 	if run("ssh", append(sa, "lima-"+name, env+" bash -c "+shQuote(guestInstall))...) != nil {
 		die("the install in '%s' failed — when the cause is fixed: vm rebuild %s", name, name)
+	}
+
+	// A token in the store (from --op-token now or `secrets token` earlier) means op is used here.
+	if store != "" && exists(filepath.Join(store, opTokenRel)) &&
+		guestRun(name, `exec "$HOME/.local/bin/secrets" install`) != nil {
+		warn("the 1Password CLI is not installed yet — secrets installs it on first use")
 	}
 
 	// Only an ssh session carries the forwarded agent, so signing is set up from here —

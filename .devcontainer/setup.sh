@@ -3,10 +3,10 @@
 # (see devcontainer.json). No key enters the container.
 set -uo pipefail
 
-# In dotenv itself, also apply the dotfiles. devlite, not dev: this is already a
+# In dotenv itself, also apply the dotfiles: dev, not docker, as this is already a
 # container. Non-fatal, so signing still gets wired.
 if [ -f .chezmoiroot ] && [ -x ./install.sh ]; then
-  DOTENV_FEATURES="${DOTENV_FEATURES:-core,devlite}" ./install.sh \
+  DOTENV_FEATURES="${DOTENV_FEATURES:-core,dev}" ./install.sh \
     || echo "WARN: dotfiles apply had issues — continuing to wire git signing."
 fi
 

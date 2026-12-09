@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # dotenv bootstrap: install chezmoi if needed and apply this repo. Safe to re-run.
-#   DOTENV_FEATURES=core,devlite ./install.sh    (default: core; see home/.chezmoidata.toml)
+#   DOTENV_FEATURES=core,dev ./install.sh    (default: core; see home/.chezmoidata.toml)
 # The choice is frozen into ~/.config/chezmoi/chezmoi.toml; re-run to change it.
 set -euo pipefail
 

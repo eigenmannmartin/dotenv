@@ -159,17 +159,6 @@ plugins:
       - --
       - sh
 
-  dive-image:
-    shortCut: Shift-I
-    description: Dive image layers
-    scopes:
-      - containers
-    command: dive
-    background: false
-    confirm: false
-    args:
-      - $COL-IMAGE
-
   node-debug:
     shortCut: Shift-G
     description: Node root shell (kubectl debug)

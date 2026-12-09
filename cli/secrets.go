@@ -134,8 +134,12 @@ func needOp() {
 		return
 	}
 	if !have("op") {
+		// On stderr: the first call may be a $(secrets read …) whose stdout is the value.
+		stdout := os.Stdout
+		os.Stdout = os.Stderr
 		fmt.Println("==> secrets: op missing — installing")
 		installOp()
+		os.Stdout = stdout
 	}
 	// op aborts with a cryptic message here. Older VMs may still carry this link from
 	// when the config directory was shared; say what to do instead.

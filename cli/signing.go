@@ -260,7 +260,7 @@ func doAuth(mode string) {
 	gitSet("--add", insteadKey, "ssh://git@github.com/")
 	gh, err := exec.LookPath("gh")
 	if err != nil {
-		warn("no gh here — install it (devlite feature) or push will ask for a password")
+		warn("no gh here — install it (dev profile) or push will ask for a password")
 		return
 	}
 	// What `gh auth setup-git` writes, minus its insistence on being logged in first:

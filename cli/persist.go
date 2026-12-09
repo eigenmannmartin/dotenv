@@ -27,13 +27,12 @@ var defaultPersistPaths = []string{
 	".config/gh/hosts.yml",
 	".config/git/identity",
 	".config/dotenv/op-service-account-token",
-	".config/argocd/config",
 	".ssh/id_ed25519_vm",
 	".ssh/id_ed25519_vm.pub",
 }
 
 // Used to be shared; `link` removes links to the store. Claude Code is per VM.
-var retiredPersistPaths = []string{".claude/.credentials.json", ".claude.json", ".claude/projects/"}
+var retiredPersistPaths = []string{".claude/.credentials.json", ".claude.json", ".claude/projects/", ".runai/authentication.json", ".runai/config.json", ".config/argocd/config"}
 
 func persistListFile() string { return filepath.Join(configDir(), "persist-paths") }
 

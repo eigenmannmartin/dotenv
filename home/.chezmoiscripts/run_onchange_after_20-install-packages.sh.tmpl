@@ -2,9 +2,7 @@
 # dotenv: install runtime packages on `chezmoi apply`; idempotent.
 #
 # Split into feature groups so a throwaway VM is not made to wait for a toolchain it
-# will never use. Pick them per machine with DOTENV_FEATURES (see .chezmoidata.toml);
-# `core` alone is just the shell, which is what most VMs actually need, and `devlite`
-# is the editor/toolchain without the container half (which is what `dev` adds).
+# will never use. Pick them per machine with DOTENV_FEATURES (see .chezmoidata.toml).
 #
 # The hash line below is load-bearing: run_onchange_ re-runs on a change to the
 # script's RENDERED text, and a feature toggle that only flips template conditionals
@@ -12,16 +10,11 @@
 # features hash: {{ .features | toJson | sha256sum }}
 set -uo pipefail
 
-{{- $dev := has "dev" .features }}
-{{/* "dev" is "devlite" plus the container layer, so it implies it everywhere. Anything
-     that is not a container tool belongs behind $devlite, or asking for the heavier
-     feature would be the only way to get an editor. */}}
-{{- $devlite := or (has "devlite" .features) $dev }}
+{{- $dev := or (has "dev" .features) (has "devlite" .features) }}{{/* devlite: older guests */}}
 {{- $k8s := has "k8s" .features }}
 {{- $vpn := has "vpn" .features }}
 {{- $ai := has "ai" .features }}
 {{- $docker := has "docker" .features }}
-{{- $op := has "op" .features }}
 
 echo "==> dotenv: installing packages ({{ .chezmoi.os }}; features: {{ join "," .features }})"
 
@@ -100,7 +93,7 @@ npm_global_install() {   # <package> <binary> [min-node-major]
 # The Mac only hosts the VMs: the shell, a terminal and Lima, whatever the features say.
 if have brew; then
   brew bundle --no-upgrade --file "{{ .chezmoi.sourceDir | dir }}/Brewfile" || echo "WARN: brew bundle had failures"
-  # --no-upgrade keeps an installed Lima, and the Lima template needs 2.1.4 or newer.
+  # --no-upgrade keeps an installed Lima, and the Lima template needs a recent one.
   brew upgrade lima 2>/dev/null || true
 
   # Prune broken zsh completion symlinks (Docker cask rename orphaned _docker links) so compinit doesn't error; -L follows links so only dead ones match.
@@ -133,8 +126,8 @@ if have apt-get; then
     ripgrep fzf bat kitty-terminfo ncurses-term \
     || echo "WARN: some core apt packages failed to install"
 
-{{ if $devlite }}
-  # devlite — editor + language runtimes. Biggest single chunk of a full install, and
+{{ if $dev }}
+  # dev — editor + language runtimes. Biggest single chunk of a full install, and
   # dead weight on a VM you only ssh into to run one service.
   #
   # npm is listed EXPLICITLY: Debian/Ubuntu split it out of the nodejs package, so
@@ -143,8 +136,8 @@ if have apt-get; then
   # scrolled past during provisioning.
   # gh: Ubuntu's universe build is fine for PR/issue work; the login persists across
   # VMs via dotenv-persist (.config/gh/hosts.yml).
-  # build-essential: nvim-treesitter compiles its parsers.
-  apt_install neovim python3 nodejs npm jq btop direnv gh pipx git-lfs build-essential \
+  # build-essential and tree-sitter-cli (0.26.1+, Ubuntu 26.10): nvim-treesitter builds its parsers.
+  apt_install neovim nodejs npm jq btop direnv gh pipx git-lfs build-essential tree-sitter-cli \
     || echo "WARN: some dev apt packages failed to install"
   # pre-commit via pipx, not apt: hook repos routinely demand a minimum pre-commit
   # version newer than the distro package.
@@ -199,24 +192,16 @@ fi
 have atuin || gh_release_install atuinsh/atuin atuin 'atuin-%R-unknown-linux-musl.tar.gz'
 have oh-my-posh || gh_release_install JanDeDobbeleer/oh-my-posh oh-my-posh 'posh-linux-%G'
 
-{{ if $devlite }}
+{{ if $dev }}
 have lazygit || gh_release_install jesseduffield/lazygit lazygit 'lazygit_%V_Linux_%A.tar.gz'
 # worktrunk (`wt`): git worktrees as sibling directories, for agents working in parallel.
 have wt || gh_release_install max-sixty/worktrunk wt 'worktrunk-%R-unknown-linux-musl.tar.xz'
-{{ end }}
-{{ if $dev }}
-# dev — the container clients; the engine itself comes from the "docker" feature (apt docker.io) or from a
-# DOCKER_HOST pointing somewhere else.
-have lazydocker || gh_release_install jesseduffield/lazydocker lazydocker 'lazydocker_%V_Linux_%A.tar.gz'
-have dive || gh_release_install wagoodman/dive dive 'dive_%V_linux_%G.tar.gz'
 {{ end }}
 {{ if $k8s }}
 have k9s || gh_release_install derailed/k9s k9s 'k9s_Linux_%G.tar.gz'
 # stern is for the k9s log plugins (plugins.yaml), yq for the config patch below.
 have stern || gh_release_install stern/stern stern 'stern_%V_linux_%G.tar.gz'
 have yq || gh_release_install mikefarah/yq yq 'yq_linux_%G'
-# argocd — login persists across VMs via dotenv-persist (.config/argocd/config).
-have argocd || gh_release_install argoproj/argo-cd argocd 'argocd-linux-%G'
 
 # kubectl and helm are not GitHub release assets. stable.txt is whatever upstream just
 # released; kubectl supports a server within one minor of itself, so hardcode a version
@@ -272,7 +257,7 @@ if have delta && have git; then
   git config --global merge.conflictStyle zdiff3
 fi
 
-{{ if $devlite }}
+{{ if $dev }}
 # git-lfs is inert until `git lfs install` registers its clean/smudge filters in
 # ~/.gitconfig: without that, a clone of an LFS repo checks out the pointer stubs and
 # nothing says so. Global once per box; idempotent, so cheap to repeat on every apply.
@@ -282,11 +267,7 @@ fi
 {{ end }}
 
 {{ if $k8s }}
-# helmfmt — formatter for the Go-template side of Helm charts (aligns {{ "{{ if }}" }} /
-# range / end indentation, leaves the YAML alone). Wire it up per project via .helmfmt / pre-commit.
-have helmfmt || gh_release_install digitalstudium/helmfmt helmfmt 'helmfmt_Linux_%A.tar.gz'
-
-# k9s config.yaml is k9s-managed (rewritten on exit), so patch only our preference keys in place once it exists; yq preferred, python fallback.
+# k9s config.yaml is k9s-managed (rewritten on exit), so patch only our preference keys in place once it exists.
 # enableMouse=false on purpose: with it on, k9s grabs the mouse and its reactive refresh wipes any selection — you can't copy.
 # Off, a drag falls through to tmux copy-mode (a frozen snapshot that copies cleanly); read/copy structured output via the Shift-D/Y/X/E pager plugins.
 if have k9s; then
@@ -307,44 +288,24 @@ if have k9s; then
     ' "$_k9s_cfg" 2>/dev/null \
       && echo "==> patched k9s config.yaml (skin + reactive UI + logger + netshoot shellPod)" \
       || echo "WARN: k9s config.yaml patch (yq) failed"
-  elif [ -f "$_k9s_cfg" ]; then
-    python3 - "$_k9s_cfg" <<'PY' 2>/dev/null || true
-import sys, re
-p = sys.argv[1]; s = open(p).read()
-def setk(block, key, val, s):
-    if re.search(rf'^    {key}:', s, re.M):
-        return re.sub(rf'^    {key}:.*$', f'    {key}: {val}', s, count=1, flags=re.M)
-    if re.search(rf'^  {block}:\s*$', s, re.M):
-        return re.sub(rf'^  {block}:\s*$', f'  {block}:\n    {key}: {val}', s, count=1, flags=re.M)
-    return s
-if 'skin:' not in s:
-    s = setk('ui', 'skin', 'catppuccin-macchiato', s)
-s = setk('logger', 'tail', '5000', s)
-s = setk('logger', 'buffer', '50000', s)
-s = setk('logger', 'textWrap', 'true', s)
-open(p, 'w').write(s)
-PY
   fi
 fi
 {{ end }}
 
-{{ if $devlite }}
+{{ if $dev }}
 if have gh; then
   gh extension list 2>/dev/null | grep -q 'dlvhdr/gh-dash' \
     || gh extension install dlvhdr/gh-dash >/dev/null 2>&1 || true
 fi
 
-# The devcontainer CLI is a node package, not a container runtime — it needs *a*
-# docker to talk to (apt docker.io via "docker"), but installing
-# it on a devlite box costs nothing and keeps `dx` working against a remote engine.
-npm_global_install @devcontainers/cli devcontainer
 # pnpm — the package manager most JS projects here pin (`packageManager` field); it
 # takes over from itself once installed, so this bootstrap copy only has to exist.
-# prettier — a global copy so LazyVim's formatter (conform → prettier) works in a
-# checkout that doesn't ship it as a devDependency, and `prettier` is on PATH for
-# one-off formatting outside any project.
 npm_global_install pnpm pnpm
-npm_global_install prettier prettier
+{{ end }}
+
+{{ if $docker }}
+# The devcontainer CLI, for `dx`: it drives the docker installed above.
+npm_global_install @devcontainers/cli devcontainer
 {{ end }}
 
 {{ if $ai }}
@@ -358,19 +319,6 @@ npm_global_install @openai/codex codex 16
 # (`backlog browser`). Ships prebuilt per-platform binaries as optionalDependencies,
 # so there is no node floor and nothing to compile.
 npm_global_install backlog.md backlog
-{{ end }}
-
-{{ if $op }}
-# op — the 1Password CLI, for `secrets` and direnv's use_op. Without this feature it is
-# still installed, lazily, the first time `secrets` needs it; asking for it up front
-# just moves that wait into the build, where nobody is sitting watching a prompt.
-# `secrets install` owns the how (the signed apt repo), so
-# there is exactly one copy of it. Authentication is separate, and per box: a
-# service-account token in ~/.config/dotenv/op-service-account-token (`secrets token`,
-# or `vm new --op-token op://…` from the Mac).
-if ! have op; then
-  "{{ .chezmoi.homeDir }}/.local/bin/secrets" install || echo "WARN: 1Password CLI install failed — retry with: secrets install"
-fi
 {{ end }}
 
 # This repo is zsh-only (~10 KB of ~/.zshrc: prompt, aliases, fzf-tab, tmux autostart).

@@ -21,10 +21,10 @@ template and a minimal `~/.zshrc` — nothing else, whatever the features say. I
 ```sh
 vm                                   # overview: host, every VM, config
 vm new scratch                       # shell only
-vm new work --profile devlite --mount ~/code
+vm new work --profile dev --mount ~/code
 vm new hsg  --profile vpn
 vm new lab  --profile k8s,vpn
-vm new box  --profile ai,op --op-token op://Private/box-sa/credential
+vm new box  --profile ai --op-token op://Private/box-sa/credential
 vm ssh work                          # its tmux, opened in its mount; starts it if needed
 vm ssh work cmd… | vm shell work | vm start|stop|rm work | vm ls
 vm resize work --cpus 8 --memory 16  # disk can only grow
@@ -36,18 +36,17 @@ vm doctor [--fix]                    # check host + VMs, repair what is safe to
 
 | Profile | Adds | cpu / GiB RAM / GiB disk |
 |---|---|---|
-| `min` | zsh, tmux, prompt, atuin, fzf/ripgrep/bat/eza/zoxide/delta/fd | 2 / 2 / 20 |
-| `devlite` | neovim + LazyVim, lazygit, node, jq, direnv, gh, devcontainer CLI + `dx` | 2 / 4 / 30 |
-| `dev` | `devlite` + lazydocker, dive | 2 / 4 / 40 |
-| `k8s` | kubectl, k9s, helm, helmfmt, argocd | 2 / 4 / 40 |
-| `vpn` | openconnect + [`cisco-vpn`](#cisco-vpn-entra-id-sso-from-the-lima-vm) | 2 / 4 / 30 |
+| _(none)_ | zsh, tmux, prompt, atuin, fzf/ripgrep/bat/eza/zoxide/delta/fd | 2 / 2 / 20 |
+| `dev` | neovim + LazyVim, lazygit, wt, node, pnpm, jq, direnv, gh | 2 / 4 / 30 |
+| `k8s` | kubectl, k9s, stern, helm | 2 / 4 / 30 |
+| `vpn` | openconnect + [`cisco-vpn`](#cisco-vpn-entra-id-sso-from-the-lima-vm), nothing else (a proxy box) | 2 / 2 / 20 |
 | `ai` | Claude Code, Codex, [Backlog.md](#backlogmd-boards) — **isolated**, see below | 4 / 8 / 60 |
-| `docker` | docker engine + compose, for [devcontainers](#dev-containers) | 4 / 8 / 80 |
-| `op` | the 1Password CLI up front | 2 / 2 / 20 |
-| `full` | all of it | 4 / 8 / 80 |
+| `docker` | docker engine + compose, devcontainer CLI + `dx`, for [devcontainers](#dev-containers) | 4 / 8 / 80 |
 
-Profiles combine; everything but `min` and `op` includes `devlite`. Size is the largest
-per column, capped to the Mac's cores and half its RAM; `--cpus/--memory/--disk` win.
+Profiles combine, and all but `vpn` bring `dev`. Project tools belong in the project's
+[devcontainer](#dev-containers), not in a profile. `--op-token` also installs the 1Password
+CLI. Size is the largest per column, capped to the Mac's cores and half its RAM;
+`--cpus/--memory/--disk` win.
 
 **Mounts.** The Mac's home is not shared. `--mount DIR[:ro]` shares a directory;
 `~/.config/dotenv/vm-mounts` lists the ones every VM gets.
@@ -230,18 +229,14 @@ so a barebones container falls back to the original command:
 
 **Prompt** also gains a **transient prompt** (past lines collapse to a `❯`, red on failure), a **right-prompt** (`✓`/`✗` exit code, exec-time when >2s, clock), and a **kube-context guard** (`⎈ ctx:ns` — peach on a remote cluster, teal on local, hidden when none). **`ssh`** auto-uses `kitten ssh` inside kitty so terminfo/colors work on every remote.
 
-Container & Kubernetes inspection — the `dev` and `k8s` features (the engine itself
-comes from `docker`):
+Kubernetes — the `k8s` profile:
 
 | Command | What it does |
 |---|---|
-| `lazydocker` | TUI dashboard for Docker — containers, images, volumes, logs |
-| `dive` | explore a Docker image layer by layer to find wasted space |
 | `k9s` | full-screen TUI for Kubernetes — Catppuccin Macchiato skin (blue-accented), configured to show full logs |
 | `helm` | install, upgrade & inspect apps packaged as Helm charts |
-| `helmfmt` | format the Go-template side of a chart (`{{ if }}`/`range` indentation) without touching its YAML |
 
-**More dev tooling** — the `devlite` feature:
+**More dev tooling** — the `dev` profile:
 
 | Command | What it does |
 |---|---|
@@ -250,7 +245,6 @@ comes from `docker`):
 | `wt switch -c <branch>` | a linked git **worktree** in a sibling dir, and cd into it (worktrunk: `wt list`, `wt merge`, `wt remove`; `gwt`/`gwt-rm` where it is missing) |
 | `g gs gd gl gco gp gpl` | git shorthands that expand as you type (zsh-abbr), so history keeps the real command; `k` for kubectl |
 | `btop` | system monitor (CPU/mem/net/processes) |
-| `cisco-vpn` | Cisco AnyConnect VPN with **Entra ID SSO** from the headless VM — see [below](#cisco-vpn-entra-id-sso-from-the-lima-vm) |
 | kitty `ctrl+shift+p>…` | hints: grab a path (`f`), file:line (`n`), git hash (`h`), or line (`l`) off the screen |
 
 **atuin sync** — shell history syncs to a self-hosted server on the home network.
