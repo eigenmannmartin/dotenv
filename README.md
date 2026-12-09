@@ -80,7 +80,7 @@ vm proxy status | stop [name] | autostart off hsg
 
 ## Logins and isolation
 
-Logins (atuin, gh, git identity, the op service-account token, a VM's own signing key)
+Logins (gh, git identity, the op service-account token, a VM's own signing key)
 are symlinked into a small directory on the Mac by `dotenv-persist`, so they survive
 `vm rebuild`.
 
