@@ -136,9 +136,13 @@ if have apt-get; then
   # scrolled past during provisioning.
   # gh: Ubuntu's universe build is fine for PR/issue work; the login persists across
   # VMs via dotenv-persist (.config/gh/hosts.yml).
-  # build-essential and tree-sitter-cli (0.26.1+, Ubuntu 26.10): nvim-treesitter builds its parsers.
-  apt_install neovim nodejs npm jq btop direnv gh pipx git-lfs build-essential tree-sitter-cli \
+  # build-essential: nvim-treesitter compiles its parsers.
+  apt_install neovim nodejs npm jq btop direnv gh pipx git-lfs build-essential \
     || echo "WARN: some dev apt packages failed to install"
+  # tree-sitter-cli (0.26.1+, Ubuntu 26.10) builds them; on its own line, as Debian bookworm
+  # (this repo's devcontainer) has none and one unknown name fails the whole batch.
+  have tree-sitter || apt_install tree-sitter-cli 2>/dev/null \
+    || echo "WARN: tree-sitter-cli not in apt — nvim-treesitter cannot build parsers"
   # pre-commit via pipx, not apt: hook repos routinely demand a minimum pre-commit
   # version newer than the distro package.
   have pre-commit || pipx install pre-commit >/dev/null 2>&1 \

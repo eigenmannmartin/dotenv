@@ -337,7 +337,7 @@ cisco-vpn install-service            # resume on boot; every minute, heal if wed
 A [LazyVim](https://www.lazyvim.org/) config ships to `~/.config/nvim` (Catppuccin
 Macchiato, to match the terminal). On the **first `nvim` launch** it bootstraps
 `lazy.nvim` and installs every plugin — give it a moment, then restart nvim.
-Verify with `:LazyHealth`. Language support — Go, Python, Docker, k8s-YAML (+ Helm
+Verify with `:LazyHealth`. Language support — Python, Docker, k8s-YAML (+ Helm
 schemas), and a DAP debugger — is enabled in
 [`lua/plugins/lang.lua`](home/dot_config/nvim/lua/plugins/lang.lua); Mason
 auto-installs the LSPs/linters/formatters on first launch. Your own overrides also

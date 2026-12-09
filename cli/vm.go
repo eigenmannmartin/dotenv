@@ -668,9 +668,8 @@ func vmNew(name string, args []string, replacing func()) {
 		die("the install in '%s' failed — when the cause is fixed: vm rebuild %s", name, name)
 	}
 
-	// A token in the store (from --op-token now or `secrets token` earlier) means op is used here.
-	if store != "" && exists(filepath.Join(store, opTokenRel)) &&
-		guestRun(name, `exec "$HOME/.local/bin/secrets" install`) != nil {
+	// --op-token means op is used here; anywhere else secrets installs it on first use.
+	if o.opToken != "" && guestRun(name, `exec "$HOME/.local/bin/secrets" install`) != nil {
 		warn("the 1Password CLI is not installed yet — secrets installs it on first use")
 	}
 
