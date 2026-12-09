@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"fmt"
+	"hash/crc32"
 	"math"
 	"os"
 	"path/filepath"
@@ -254,7 +255,8 @@ func normMount(spec, cwd, homeDir string) string {
 // has been stopped (resize) or deleted (rebuild) for it.
 func sizeErr(flag, v string) error {
 	if flag == "--cpus" {
-		if n, err := strconv.Atoi(v); err != nil || n < 1 {
+		// Itoa: limactl reads 08 as broken octal.
+		if n, err := strconv.Atoi(v); err != nil || n < 1 || strconv.Itoa(n) != v {
 			return fmt.Errorf("--cpus: '%s' is not a number of CPUs", v)
 		}
 		return nil
@@ -342,16 +344,18 @@ func vmStatuses() map[string]string {
 // sshArgs reaches a guest through Lima's ssh config (with ssh-over-vsock there may be no
 // TCP port to guess), but over a shared connection of our own. Lima's forwards the SSH
 // agent of whatever started the VM, which after an autostart at login is launchd's and
-// not this shell's 1Password agent. Ours is opened by the first vm command and stays
-// while the VM runs, so the agent socket that tmux panes and devcontainers in the guest
-// hold on to survives a detach.
+// not this shell's 1Password agent. Ours, one per VM and agent, is opened by the first vm
+// command and stays while the VM runs, so the agent socket that tmux panes and
+// devcontainers in the guest hold on to survives a detach.
 func sshArgs(name string, more ...string) []string {
-	ctl := filepath.Join(stateDir(), "ssh-"+name+".sock")
+	ctl := filepath.Join(stateDir(), fmt.Sprintf("ssh-%s-%08x.sock", name, crc32.ChecksumIEEE([]byte(os.Getenv("SSH_AUTH_SOCK")))))
 	// A unix socket path ends at 104 bytes, and ssh binds under a name 17 longer.
 	if len(ctl) > 86 || os.MkdirAll(stateDir(), 0o700) != nil {
 		ctl = "none"
 	}
-	return append([]string{"-F", vmSSHConfig(name), "-o", "ControlMaster=auto", "-o", "ControlPersist=yes", "-o", "ControlPath=" + ctl}, more...)
+	// -S takes the path as it is, except that ssh expands a % in it.
+	a := []string{"-F", vmSSHConfig(name), "-o", "ControlMaster=auto", "-o", "ControlPersist=yes", "-S", strings.ReplaceAll(ctl, "%", "%%")}
+	return append(append(a, sshKeepalive...), more...)
 }
 
 // guestRun runs a command in the guest; unlike `limactl shell` it does not try to cd

@@ -203,6 +203,9 @@ func TestStoreWritesDoNotFollowLinks(t *testing.T) {
 	if err := checkBelow(fresh, opTokenRel); err == nil {
 		t.Error("checkBelow missed a file where a directory has to be")
 	}
+	if err := checkBelow(filepath.Join(fresh, ".config"), opTokenRel); err == nil {
+		t.Error("checkBelow missed a store that is a file")
+	}
 	dir := t.TempDir()
 	_ = os.MkdirAll(filepath.Join(dir, opTokenRel), 0o755)
 	if err := checkBelow(dir, opTokenRel); err == nil {
@@ -216,7 +219,7 @@ func TestSizeErr(t *testing.T) {
 			t.Errorf("%s %s: %v", ok[0], ok[1], err)
 		}
 	}
-	for _, bad := range [][2]string{{"--cpus", "0"}, {"--cpus", "2.5"}, {"--cpus", "abc"}, {"--memory", "8G"}, {"--disk", "50GiB"}, {"--disk", "-1"}, {"--memory", "NaN"}, {"--memory", "Inf"}, {"--disk", ""}} {
+	for _, bad := range [][2]string{{"--cpus", "0"}, {"--cpus", "08"}, {"--cpus", "+4"}, {"--cpus", "2.5"}, {"--cpus", "abc"}, {"--memory", "8G"}, {"--disk", "50GiB"}, {"--disk", "-1"}, {"--memory", "NaN"}, {"--memory", "Inf"}, {"--disk", ""}} {
 		if sizeErr(bad[0], bad[1]) == nil {
 			t.Errorf("%s %q was accepted", bad[0], bad[1])
 		}

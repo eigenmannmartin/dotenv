@@ -100,9 +100,9 @@ until rebuilt.
 
 - **Forwarded agent**: signs and pushes over SSH with your 1Password key; the approval
   prompt appears on the Mac, no key enters the VM. `vm ssh` and `vm attach` share one
-  connection per VM, which forwards the agent of the shell that opened it and stays until
-  the VM stops. `vm shell` uses Lima's connection, which carries the agent of whatever
-  started the VM — after an autostart at login that is not 1Password's.
+  connection per VM and agent, which stays until the VM stops. `vm shell` uses Lima's
+  connection, which carries the agent of whatever started the VM — after an autostart at
+  login that is not 1Password's.
 - **Isolated VM**: signs with its own key (`~/.ssh/id_ed25519_vm`, kept in its store —
   add the `.pub` to GitHub once as a signing key) and pushes over HTTPS with its own
   `gh` token; `git@github.com:` remotes are rewritten.
@@ -125,7 +125,7 @@ gets an SSH agent **socket**, never a key — the forwarded agent, or in an isol
 local agent holding that VM's key — and the VM's `gh` token for the one command.
 [`.devcontainer/setup.sh`](.devcontainer/setup.sh) wires signing and push inside with
 the VM's own `git-signing`, which `dx` mounts read-only.
-A forwarded socket changes per ssh session; `dx` says when the container's is stale
+A forwarded socket changes per ssh connection; `dx` says when the container's is stale
 (`dx --rebuild`). Run signing commands in the foreground: the 1Password prompt needs a
 click. For another repo, copy [`.devcontainer/`](.devcontainer) and swap the image.
 

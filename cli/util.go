@@ -228,8 +228,10 @@ func checkBelow(root, rel string) error {
 		cur = filepath.Join(cur, part)
 		fi, err := os.Lstat(cur)
 		switch {
-		case err != nil:
+		case os.IsNotExist(err):
 			return nil // not there yet, and neither is anything below it
+		case err != nil:
+			return err
 		case fi.Mode()&os.ModeSymlink != 0:
 			return fmt.Errorf("%s is a symlink — not writing through it", cur)
 		case !fi.IsDir():

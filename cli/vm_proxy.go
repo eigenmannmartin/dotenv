@@ -41,8 +41,9 @@ func proxyNames() []string {
 	return res
 }
 
-// ServerAlive turns a master wedged by a Mac sleep into a dead one; ExitOnForwardFailure
-// makes a failed -D bind fail the command.
+// ServerAlive turns a master wedged by a Mac sleep into a dead one, which every later
+// command would otherwise wait on; ExitOnForwardFailure makes a failed -D bind fail the
+// command.
 var sshKeepalive = []string{"-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4", "-o", "ExitOnForwardFailure=yes"}
 
 func vmProxy(args []string) {

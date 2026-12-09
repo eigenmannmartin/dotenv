@@ -5,7 +5,7 @@ set -euo pipefail
 # Defaults to ~/code — in a VM, the Mac's ~/code, which a --mount leaves at its Mac
 # path. Set DOTENV_CODE_ROOT where projects live elsewhere.
 root="${DOTENV_CODE_ROOT:-$HOME/code}"
-if [ ! -d "$root" ]; then
+if [ ! -d "$root" ] && [ -z "${DOTENV_CODE_ROOT:-}" ]; then
   for d in /Users/*/code; do [ -d "$d" ] && root="$d" && break; done
 fi
 if [ ! -d "$root" ]; then
@@ -28,7 +28,7 @@ selected=$(
 [ -n "$selected" ] || exit 0
 
 # tmux uses '.' and ':' as target separators — collapse anything else to '_'.
-name=$(basename "$selected" | tr -c 'a-zA-Z0-9_-' '_')
+name=$(basename "$selected" | tr -c 'a-zA-Z0-9_\n-' '_')
 
 tmux has-session -t "=$name" 2>/dev/null \
   || tmux new-session -ds "$name" -c "$selected"
