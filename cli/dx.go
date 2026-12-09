@@ -65,8 +65,11 @@ func dxMain(args []string) {
 		os.Setenv("DEVCONTAINER_SSH_SOCK", sock)
 	}
 	// What devcontainer.json hands on to the container, for setup.sh: how this box
-	// reaches GitHub, which agent key it signs with, and the git-signing to do it with.
+	// reaches GitHub, which agent key it signs with, who commits, and the git-signing
+	// to do it with.
 	os.Setenv("DEVCONTAINER_GIT_AUTH", authMode())
+	os.Setenv("DEVCONTAINER_GIT_NAME", gitGet("user.name"))
+	os.Setenv("DEVCONTAINER_GIT_EMAIL", gitGet("user.email"))
 	if b := keyBlob(gitGet("user.signingkey")); b != "" {
 		os.Setenv("DEVCONTAINER_SIGNING_KEY", b)
 	}

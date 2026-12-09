@@ -147,7 +147,8 @@ dx npm test                          # dx git commit …, dx git push, dx --rebu
 gets an SSH agent **socket**, never a key — the forwarded agent, or in an isolated VM a
 local agent holding that VM's key — and the VM's `gh` token for the one command.
 [`.devcontainer/setup.sh`](.devcontainer/setup.sh) wires signing and push inside with
-the VM's own `git-signing`, which `dx` mounts read-only.
+the VM's own `git-signing`, which `dx` mounts read-only, and the VM's git identity —
+also into `~/.config/git/identity`, which the `~/.gitconfig` VS Code copies in includes.
 A forwarded socket changes per ssh connection; `dx` says when the container's is stale
 (`dx --rebuild`). Run signing commands in the foreground: the 1Password prompt needs a
 click. For another repo, copy [`.devcontainer/`](.devcontainer) and swap the image.

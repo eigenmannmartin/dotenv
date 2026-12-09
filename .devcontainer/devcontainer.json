@@ -21,7 +21,10 @@
     "SSH_AUTH_SOCK": "/ssh-agent",
     // ssh | https: how the VM reaches GitHub, and which agent key it signs with.
     "DOTENV_GIT_AUTH": "${localEnv:DEVCONTAINER_GIT_AUTH:ssh}",
-    "DOTENV_SIGNING_KEY": "${localEnv:DEVCONTAINER_SIGNING_KEY}"
+    "DOTENV_SIGNING_KEY": "${localEnv:DEVCONTAINER_SIGNING_KEY}",
+    // The VM's git identity, for setup.sh.
+    "DOTENV_GIT_NAME": "${localEnv:DEVCONTAINER_GIT_NAME}",
+    "DOTENV_GIT_EMAIL": "${localEnv:DEVCONTAINER_GIT_EMAIL}"
   },
   // The VM's gh token, per command and never stored in the container.
   "remoteEnv": {

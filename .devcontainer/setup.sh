@@ -10,8 +10,21 @@ if [ -f .chezmoiroot ] && [ -x ./install.sh ]; then
     || echo "WARN: dotfiles apply had issues — continuing to wire git signing."
 fi
 
-git config --global user.name  "Martin Eigenmann"
-git config --global user.email "github@eigenmannmartin.ch"
+# The VM's git identity (from dx), else this default. Set in ~/.gitconfig AND in
+# ~/.config/git/identity: VS Code replaces ~/.gitconfig with the VM's copy on attach, and
+# that copy only includes the identity from there — so the file must exist here too.
+name="${DOTENV_GIT_NAME:-Martin Eigenmann}"
+email="${DOTENV_GIT_EMAIL:-github@eigenmannmartin.ch}"
+git config --global user.name  "$name"
+git config --global user.email "$email"
+mkdir -p "$HOME/.config/git"
+git config --file "$HOME/.config/git/identity" user.name  "$name"
+git config --file "$HOME/.config/git/identity" user.email "$email"
+# shellcheck disable=SC2088  # the ~ is literal on purpose: git expands it when read
+if ! git config --global --get-all include.path 2>/dev/null | grep -qxF '~/.config/git/identity'; then
+  git config --global --add include.path '~/.config/git/identity'
+fi
+echo "==> devcontainer: git identity $name <$email>"
 
 # The same git-signing the VMs use: the VM's own binary, which dx mounts, or the one the
 # dotfiles just built.
