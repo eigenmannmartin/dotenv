@@ -40,7 +40,6 @@
 .local/bin/dotenv-maint
 {{ else }}
 .config/kitty
-.finicky.js
 .lima
 .ssh/config
 .local/bin/vm

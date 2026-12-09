@@ -40,11 +40,6 @@ Code in the Mac's browser: openvscode-server runs in the VM (downloaded on first
 one loopback port per VM, behind a token), so the editor's terminal and extensions run
 in the VM and the VM gets nothing on the Mac but a tab. Extensions come from Open VSX.
 
-**Browser.** Links from a VM open on the Mac through Finicky (`~/.finicky.js`), which
-picks the browser and Chrome profile by URL — `*.unisg.ch` goes to the "HSG" profile.
-Make Finicky the default browser once so links opened on the Mac itself follow the
-same rules.
-
 | Profile | Adds | cpu / GiB RAM / GiB disk |
 |---|---|---|
 | _(none)_ | zsh, tmux, prompt, atuin, fzf/ripgrep/bat/eza/zoxide/delta/fd | 2 / 2 / 20 |
