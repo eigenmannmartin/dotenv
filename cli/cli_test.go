@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"io"
 	"os"
 	"os/exec"
@@ -625,7 +626,13 @@ func TestHostInstall(t *testing.T) {
 	repo, hb := filepath.Join(d, "repo"), filepath.Join(d, "hb")
 	t.Setenv("HOME", d)
 	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("XDG_STATE_HOME", "")
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	answer := func(in string) {
+		stdin, interactive = bufio.NewReader(strings.NewReader(in)), func() bool { return true }
+	}
+	t.Cleanup(func() { interactive = func() bool { return false } })
+	interactive = func() bool { return false }
 	git := func(a ...string) {
 		t.Helper()
 		if b, err := exec.Command("git", append([]string{"-C", repo, "-c", "user.name=t", "-c", "user.email=t@t"}, a...)...).CombinedOutput(); err != nil {
@@ -659,6 +666,9 @@ case "$1" in
 --caskroom) echo "`+hb+`/Caskroom" ;;
 --repository) echo "`+hb+`" ;;
 bundle) [ "$2 $3" = "--no-upgrade --file" ] && grep -q new "$4" && mkdir "`+hb+`/Caskroom/new" ;;
+uninstall) if [ "$2" = --cask ]; then rmdir "`+hb+`/Caskroom/$3"; else rmdir "`+hb+`/Cellar/${2##*/}"; fi ;;
+untap) rmdir "`+hb+`/Library/Taps/${2%%/*}/homebrew-${2#*/}" ;;
+autoremove) touch "`+hb+`/autoremoved" ;;
 *) exit 1 ;;
 esac
 `), 0o755)
@@ -674,7 +684,7 @@ esac
 	if !strings.Contains(got, "WARN  brew      missing: new  [fixable]") || c.bad != 1 || c.fixable != 1 {
 		t.Errorf("missing: %+v\n%s", c, got)
 	}
-	if !strings.Contains(got, "note  brew      no longer in the Brewfile: app old u/t u/t/tool — ") {
+	if !strings.Contains(got, "note  brew      no longer in the Brewfile: app old u/t/tool u/t — ") {
 		t.Errorf("leftovers:\n%s", got)
 	}
 	for _, never := range []string{"mine", "gone", "keep"} {
@@ -691,15 +701,53 @@ esac
 		t.Errorf("after the repair: %+v\n%s", c, got)
 	}
 
+	// --fix in a terminal offers the old ones: each in turn here — remove, keep for good,
+	// not now, remove (the tap, after the formula from it would have gone)
+	answer("e\ny\nn\n\ny\n")
+	c = &checker{fix: true}
+	got = printed(t, func() { hostBrew(c) })
+	if !strings.Contains(got, "FIXED brew      removed app") || !strings.Contains(got, "FIXED brew      removed u/t") ||
+		isDir(filepath.Join(hb, "Caskroom/app")) || isDir(filepath.Join(hb, "Library/Taps/u/homebrew-t")) ||
+		!isDir(filepath.Join(hb, "Cellar/old")) || !isDir(filepath.Join(hb, "Cellar/tool")) || !exists(filepath.Join(hb, "autoremoved")) || c.done != 2 {
+		t.Errorf("each: %+v\n%s", c, got)
+	}
+	if b, _ := os.ReadFile(keepFile()); string(b) != "old\n" {
+		t.Errorf("keep file: %q", b)
+	}
+	c = &checker{}
+	if got = printed(t, func() { hostBrew(c) }); !strings.Contains(got, "no longer in the Brewfile: u/t/tool — ") {
+		t.Errorf("kept ones are not named again, not-now ones are:\n%s", got)
+	}
+	answer("\n") // not now: nothing removed
+	c = &checker{fix: true}
+	if printed(t, func() { hostBrew(c) }); !isDir(filepath.Join(hb, "Cellar/tool")) {
+		t.Error("not now removed something")
+	}
+	answer("y\n")
+	c = &checker{fix: true}
+	if got = printed(t, func() { hostBrew(c) }); isDir(filepath.Join(hb, "Cellar/tool")) || c.done != 1 {
+		t.Errorf("all: %+v\n%s", c, got)
+	}
+
 	// left by an earlier apply: a directory, vm's own config directory, a dangling link
 	os.MkdirAll(filepath.Join(d, ".config/nvim"), 0o755)
 	os.MkdirAll(filepath.Join(d, ".config/dotenv/vms"), 0o755)
 	os.MkdirAll(filepath.Join(d, ".config/git"), 0o755)
 	os.MkdirAll(filepath.Join(d, ".local/bin"), 0o755)
 	os.Symlink("dotenv-tools", filepath.Join(d, ".local/bin/dx"))
+	c = &checker{}
 	got = printed(t, func() { hostLeftovers(c) })
 	if !strings.Contains(got, "note  files     no longer managed on the Mac: ~/.config/nvim ~/.local/bin/dx — ") || c.bad != 0 {
 		t.Errorf("left files: %+v\n%s", c, got)
+	}
+	os.MkdirAll(filepath.Join(d, ".local/state/dotenv/removed/.config/nvim"), 0o755) // an earlier one
+	answer("y\n")
+	c = &checker{fix: true}
+	got = printed(t, func() { hostLeftovers(c) })
+	if exists(filepath.Join(d, ".config/nvim")) || isSymlink(filepath.Join(d, ".local/bin/dx")) ||
+		!isDir(filepath.Join(d, ".local/state/dotenv/removed/.config/nvim.2")) ||
+		!isSymlink(filepath.Join(d, ".local/state/dotenv/removed/.local/bin/dx")) || c.done != 2 {
+		t.Errorf("moved aside: %+v\n%s", c, got)
 	}
 
 	// ~/.gitconfig entries that run a program which is not there
@@ -724,6 +772,15 @@ esac
 	}
 	if c.bad != 3 || strings.Contains(got, "osxkeychain") || strings.Contains(got, "cat") {
 		t.Errorf("git: %+v\n%s", c, got)
+	}
+	c = &checker{fix: true}
+	got = printed(t, func() { hostGit(c) })
+	helpers, _ := out("git", "config", "--global", "--get-all", "credential.https://github.com.helper")
+	if c.done != 3 || helpers != "" || quiet("git", "config", "--global", "core.pager") || !quiet("git", "config", "--global", "interactive.diffFilter") {
+		t.Errorf("git --fix: %+v helpers=%q\n%s", c, helpers, got)
+	}
+	if n, _ := out("git", "config", "--global", "--get-all", "credential.https://github.com.helper"); strings.Count(n, "\n") != 0 {
+		t.Errorf("the empty helper (which resets the list) stays: %q", n)
 	}
 
 	// no checkout (or no Homebrew): said, and nothing is compared

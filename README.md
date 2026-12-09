@@ -60,12 +60,15 @@ cores and half its RAM; `--cpus/--memory/--disk` win.
 the running VMs hold, and per VM: state, size, real disk use, features, login store,
 agent forwarding, proxy, autostart. `vm doctor` checks the host (template, memory
 overcommit, login-store permissions, stale proxies and records; on the Mac also the
-Brewfile, and `~/.gitconfig` entries that run a tool that is gone, and it names what an
-earlier Brewfile installed and what chezmoi no longer manages there) and then each running
-VM from inside (dotfiles behind, disk, restart needed, failed units, logins not in the
-store, git identity, signing, auth). `--fix` repairs what has one obvious repair and
-leaves the rest as warnings; it exits 1 while anything is left. In a VM the same check
-is `dotenv-maint doctor [--fix]`.
+Brewfile, `~/.gitconfig` entries that run a tool that is gone, what an earlier Brewfile
+installed and what chezmoi no longer manages there) and then each running VM from inside
+(dotfiles behind, disk, restart needed, failed units, logins not in the store, git
+identity, signing, auth). `--fix` repairs what has one obvious repair and leaves the rest
+as warnings; it exits 1 while anything is left. On the Mac it also asks whether to
+uninstall those old Homebrew packages and move those files aside (into
+`~/.local/state/dotenv/removed`): all, each in turn, or not now; what you keep is listed in
+`~/.config/dotenv/doctor-keep` and not offered again. In a VM the same check is
+`dotenv-maint doctor [--fix]`.
 
 **Terminal state.** tmux in a VM saves its sessions, windows, panes, directories and
 scrollback every 15 minutes while you are attached, and whenever you detach

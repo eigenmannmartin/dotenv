@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -54,6 +55,65 @@ func (c *checker) summary() {
 		fmt.Printf("%d problem(s), %d fixable\n", c.bad, c.fixable)
 	default:
 		fmt.Printf("%d problem(s) need a hand (%d repaired)\n", c.bad, c.done)
+	}
+}
+
+var (
+	stdin       = bufio.NewReader(os.Stdin)
+	interactive = func() bool { return isTTY(os.Stdin) }
+)
+
+func ask(prompt string) string {
+	fmt.Print(prompt)
+	a, _ := stdin.ReadString('\n')
+	return strings.ToLower(strings.TrimSpace(a))
+}
+
+// keepFile lists what the owner told `vm doctor --fix` to keep: not offered again.
+func keepFile() string { return filepath.Join(configDir(), "doctor-keep") }
+
+// offer names what the Mac no longer needs. Under --fix in a terminal it asks first:
+// all of it, each in turn (no keeps it for good), or not now.
+func (c *checker) offer(what, intro, hint string, items []string, remove func(string) bool) {
+	b, _ := os.ReadFile(keepFile())
+	keep := lines(string(b))
+	var todo []string
+	for _, it := range items {
+		if !contains(keep, it) {
+			todo = append(todo, it)
+		}
+	}
+	if len(todo) == 0 {
+		return
+	}
+	if !c.fix || !interactive() {
+		c.line("note", what, intro+": "+strings.Join(todo, " ")+" — "+hint)
+		return
+	}
+	c.line("?", what, intro+": "+strings.Join(todo, " "))
+	all := ask("            remove all of them? y = all, e = ask for each, enter = not now [y/e/N] ")
+	if all != "y" && all != "e" {
+		return
+	}
+	for _, it := range todo {
+		if all == "e" {
+			a := ask("            remove " + it + "? y, n = keep it for good, enter = not now ")
+			if a == "n" && os.MkdirAll(configDir(), 0o755) == nil {
+				if f, err := os.OpenFile(keepFile(), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+					fmt.Fprintln(f, it)
+					f.Close()
+				}
+			}
+			if a != "y" {
+				continue
+			}
+		}
+		if remove(it) {
+			c.done++
+			c.line("FIXED", what, "removed "+it)
+		} else {
+			c.line("note", what, it+" stays (see above why)")
+		}
 	}
 }
 
@@ -351,7 +411,7 @@ func hostBrew(c *checker) {
 		return isDir(filepath.Join(dir[kind], filepath.Base(name)))
 	}
 	past, _ := out("git", "-C", repo, "log", "--no-color", "--format=", "-p", "--", "Brewfile*")
-	seen := map[string]bool{}
+	seen, kinds := map[string]bool{}, map[string]string{}
 	var missing, old []string
 	for _, m := range brewEntry.FindAllStringSubmatch(string(now)+"\n"+past, -1) {
 		listed := m[0][0] != '+' // the Brewfile itself comes first; a line of the log has the +
@@ -361,10 +421,16 @@ func hostBrew(c *checker) {
 			missing = append(missing, m[2])
 		case !listed && has(m[1], m[2]):
 			old = append(old, m[2])
+			kinds[m[2]] = m[1]
 		}
 		seen[m[2]] = true
 	}
-	sort.Strings(old)
+	sort.Slice(old, func(i, j int) bool { // taps last: brew untaps only once nothing of theirs is installed
+		if ti, tj := kinds[old[i]] == "tap", kinds[old[j]] == "tap"; ti != tj {
+			return tj
+		}
+		return old[i] < old[j]
+	})
 	if len(missing) > 0 {
 		c.problem("brew", "missing: "+strings.Join(missing, " "), func() bool {
 			return run("brew", "bundle", "--no-upgrade", "--file", brewfile) == nil
@@ -372,9 +438,15 @@ func hostBrew(c *checker) {
 	} else {
 		c.ok("brew", "all of the Brewfile is installed")
 	}
-	if len(old) > 0 {
-		c.line("note", "brew", "no longer in the Brewfile: "+strings.Join(old, " ")+
-			" — brew uninstall (a user/repo: brew untap) what you do not use yourself")
+	removed := false
+	c.offer("brew", "no longer in the Brewfile", "vm doctor --fix offers to uninstall them", old, func(name string) bool {
+		cmd := map[string][]string{"brew": {"uninstall"}, "cask": {"uninstall", "--cask"}, "tap": {"untap"}}[kinds[name]]
+		ok := run("brew", append(cmd, name)...) == nil
+		removed = removed || ok
+		return ok
+	})
+	if removed {
+		_ = run("brew", "autoremove") // what only those needed
 	}
 }
 
@@ -443,12 +515,16 @@ func hostGit(c *checker) {
 			continue
 		}
 		if _, err := exec.LookPath(f[0]); err != nil {
-			c.warn("git", fmt.Sprintf("~/.gitconfig: %s runs %s, which is not installed — git config --global --unset %s", key, f[0], key))
+			key, val := key, val
+			c.problem("git", fmt.Sprintf("~/.gitconfig: %s runs %s, which is not installed", key, f[0]), func() bool {
+				return run("git", "config", "--global", "--fixed-value", "--unset", key, val) == nil
+			})
 		}
 	}
 }
 
 // hostLeftovers names what chezmoi ignores on the Mac and an earlier apply left there.
+// --fix moves what you let it into a folder of its own, to delete once you are sure.
 func hostLeftovers(c *checker) {
 	ignored, _ := out("chezmoi", "ignored")
 	var left []string
@@ -459,10 +535,19 @@ func hostLeftovers(c *checker) {
 			left = append(left, tilde(p))
 		}
 	}
-	if len(left) > 0 {
-		c.line("note", "files", "no longer managed on the Mac: "+strings.Join(left, " ")+
-			" — chezmoi leaves them; delete what you do not use")
-	}
+	aside := filepath.Join(stateDir(), "removed")
+	c.offer("files", "no longer managed on the Mac", "vm doctor --fix offers to move them aside", left, func(p string) bool {
+		src := filepath.Join(home(), strings.TrimPrefix(p, "~/"))
+		dst := filepath.Join(aside, strings.TrimPrefix(p, "~/"))
+		for i := 2; isSymlink(dst) || exists(dst); i++ {
+			dst = fmt.Sprintf("%s.%d", filepath.Join(aside, strings.TrimPrefix(p, "~/")), i)
+		}
+		if os.MkdirAll(filepath.Dir(dst), 0o700) != nil || os.Rename(src, dst) != nil {
+			return false
+		}
+		fmt.Printf("            → %s\n", tilde(dst))
+		return true
+	})
 }
 
 func globOr(pattern string) []string { m, _ := filepath.Glob(pattern); return m }
