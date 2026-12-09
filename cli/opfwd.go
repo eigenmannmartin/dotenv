@@ -258,7 +258,7 @@ func (h *opHelper) answer(refs []string, there func() bool) opReply {
 			return opReply{Error: fmt.Sprintf("%s is outside the scope of '%s' (on the Mac: vm op %s)", r, h.name, h.name)}
 		}
 	}
-	if !have("op") {
+	if realOp() == "" {
 		return opReply{Error: "no 1Password CLI on the Mac (brew install --cask 1password-cli)"}
 	}
 	// A grant holds for the refs it was given for, under the scope it was given under.
@@ -330,7 +330,7 @@ func opReadAll(account string, refs []string) opReply {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "op", append(a, "--", self, "vm", "op-dump", strconv.Itoa(len(refs)))...)
+	cmd := exec.CommandContext(ctx, realOp(), append(a, "--", self, "vm", "op-dump", strconv.Itoa(len(refs)))...)
 	for _, e := range os.Environ() {
 		if !strings.HasPrefix(e, "OP_ACCOUNT=") {
 			cmd.Env = append(cmd.Env, e)

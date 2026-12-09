@@ -168,7 +168,10 @@ secrets token                     # paste this box's service-account token (hidd
   runs without you at the Mac: `vm new … --op-token op://…` fills it (only the reference
   is recorded). Limit the service account to a vault of its own.
 
-direnv's `use_op` and every `secrets` command use whichever the VM has.
+direnv's `use_op`, every `secrets` command and `op` itself use whichever the VM has, so
+scripts written for op run unchanged: with a token `op` is the real 1Password CLI; through
+the Mac, `op read`, `op run`, `op inject` and `op whoami` work (no masking), and other op
+commands say they need a token.
 
 ## The tools
 

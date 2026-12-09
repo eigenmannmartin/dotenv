@@ -19,6 +19,7 @@ var tools = map[string]func([]string){
 	"git-signing":    signingMain,
 	"dotenv-persist": persistMain,
 	"dotenv-maint":   maintMain,
+	"op":             opMain, // in a VM: the Mac's 1Password, or the real op (opshim.go)
 }
 
 func main() {

@@ -34,6 +34,7 @@
 .config/k9s
 .local/bin/dx
 .local/bin/secrets
+.local/bin/op
 .local/bin/git-signing
 .local/bin/dotenv-persist
 .local/bin/dotenv-maint

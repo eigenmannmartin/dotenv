@@ -25,7 +25,8 @@ written to disk. The map is ~/.config/dotenv/secrets.env: NAME=op://vault/item/f
 
 In a VM, op is either the Mac's — 'vm op <name> op://Vault/*' on the Mac lets it read
 that, each request confirmed there — or a service-account token in
-~/.config/dotenv/op-service-account-token ('vm new --op-token op://…' fills it).
+~/.config/dotenv/op-service-account-token ('vm new --op-token op://…' fills it). The
+op command follows suit: op read/run/inject work either way (op --help).
 `
 
 func refsFile() string    { return filepath.Join(configDir(), "secrets.env") }
@@ -86,8 +87,8 @@ $sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq 1password-cli
 `
 
 func installOp() {
-	if have("op") {
-		v, _ := out("op", "--version")
+	if realOp() != "" {
+		v, _ := out(realOp(), "--version")
 		fmt.Printf("==> secrets: %s already installed\n", v)
 		return
 	}
@@ -101,7 +102,7 @@ func installOp() {
 	if err != nil {
 		die("installing the 1Password CLI failed")
 	}
-	v, _ := out("op", "--version")
+	v, _ := out(realOp(), "--version")
 	fmt.Printf("==> secrets: %s installed\n", v)
 }
 
@@ -110,7 +111,7 @@ func installOp() {
 var opEnv []string
 
 func opOut(args ...string) (string, error) {
-	c := exec.Command("op", args...)
+	c := exec.Command(realOp(), args...)
 	c.Env = append(os.Environ(), opEnv...)
 	b, err := c.Output()
 	return strings.TrimSpace(string(b)), err
@@ -122,7 +123,7 @@ func opRun(cmd ...string) {
 	if len(opEnv) > 0 {
 		a = append(a, "env", "-u", "OP_SERVICE_ACCOUNT_TOKEN")
 	}
-	execReplace(opEnv, "op", append(a, cmd...)...)
+	execReplace(opEnv, realOp(), append(a, cmd...)...)
 }
 
 // forwarded: no token here, and the Mac's op answers instead (opfwd.go).
@@ -134,10 +135,10 @@ func needOp() {
 		forwarded = true
 		return
 	}
-	if !have("op") && runtime.GOOS == "linux" && os.Getenv("OP_SERVICE_ACCOUNT_TOKEN") == "" && !exists(opTokenFile()) {
+	if realOp() == "" && runtime.GOOS == "linux" && os.Getenv("OP_SERVICE_ACCOUNT_TOKEN") == "" && !exists(opTokenFile()) {
 		die("no 1Password here — on the Mac, vm op <name> 'op://Vault/*' forwards its 1Password; or 'secrets token' for a service account")
 	}
-	if !have("op") {
+	if realOp() == "" {
 		// On stderr: the first call may be a $(secrets read …) whose stdout is the value.
 		stdout := os.Stdout
 		os.Stdout = os.Stderr
@@ -303,7 +304,7 @@ func secretsMain(args []string) {
 		_ = selfRun(true, "dotenv-persist", "link")
 		fmt.Printf("==> secrets: token saved to %s\n", opTokenFile())
 		needOp()
-		if runEnv(opEnv, "op", "whoami") != nil {
+		if runEnv(opEnv, realOp(), "whoami") != nil {
 			die("saved, but 1Password rejected it — check the token and run 'secrets token' again")
 		}
 
@@ -320,7 +321,7 @@ func secretsMain(args []string) {
 		default:
 			fmt.Printf("auth:  user account (op will prompt; 'secrets token' avoids that)\n")
 		}
-		if !forwarded && runEnv(opEnv, "op", "whoami") != nil {
+		if !forwarded && runEnv(opEnv, realOp(), "whoami") != nil {
 			die("op is not authenticated")
 		}
 		if b, err := os.ReadFile(refsFile()); err == nil {
