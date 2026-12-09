@@ -254,7 +254,7 @@ so a barebones container falls back to the original command:
 | `prefix`+`g` | **lazygit** — stage hunks, rebase, stash (Catppuccin + delta) |
 | `prefix`+`Tab` | **extrakto** — fuzzy-grab any path / SHA / pod-name / URL off the screen |
 
-**Prompt** also gains a **transient prompt** (past lines collapse to a `❯`, red on failure), a **right-prompt** (`✓`/`✗` exit code, exec-time when >2s, clock), and a **kube-context guard** (`󱃾 ctx:ns`, the Kubernetes logo — peach on a remote cluster, teal on local, hidden when none). **`ssh`** auto-uses `kitten ssh` inside kitty so terminfo/colors work on every remote.
+**Prompt** also gains a **transient prompt** (past lines collapse to a `❯`, red on failure); on the left the **VM** (`󰒋 name`), path, git (changes, ahead/behind, stash `≡n`) and **language versions** (node, python + venv, go, rust — only in a project that uses them and only if the tool is installed); on the right **VPN** state (`󰖂 up/suspended/blocked/off`, only where cisco-vpn is installed), **op** (`󰢁 mac` forwarded to the Mac's 1Password, `token` with a service account), the **SSH agent** (`󰣀 n` keys, red when empty or missing; checked every 30 s), exit code, exec-time when >2s and clock. **Tooltips** replace the right side while you type a command: the kube context (`󱃾 ctx:ns`, peach on a remote cluster) for kubectl/k/k9s/helm, the AWS profile for aws/terraform, the GCP project for gcloud, the Azure subscription for az. **`ssh`** auto-uses `kitten ssh` inside kitty so terminfo/colors work on every remote.
 
 Kubernetes — part of the `dev` profile:
 

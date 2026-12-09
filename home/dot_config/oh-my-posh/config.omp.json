@@ -20,6 +20,12 @@
           "template": "{{ if .Env.DOTENV_PROJECT }}▎ {{ end }}"
         },
         {
+          "type": "text",
+          "style": "plain",
+          "foreground": "#7DC4E4",
+          "template": "{{ if ne .OS \"darwin\" }}󰒋 {{ trimPrefix \"lima-\" .HostName }} {{ end }}"
+        },
+        {
           "foreground": "p:pink",
           "options": {
             "folder_icon": "....",
@@ -47,24 +53,40 @@
             "no_commits_icon": " ",
             "rebase_icon": " ",
             "revert_icon": " ",
-            "tag_icon": " "
+            "tag_icon": " ",
+            "fetch_stash_count": true
           },
-          "template": "{{ .HEAD }}{{ if gt .Ahead 0 }} ⇡{{ .Ahead }}{{ end }}{{ if gt .Behind 0 }} ⇣{{ .Behind }}{{ end }}{{ if .Working.Changed }} {{ .Working.String }}{{ end }}{{ if .Staging.Changed }} ✓{{ .Staging.String }}{{ end }} ",
+          "template": "{{ .HEAD }}{{ if gt .Ahead 0 }} ⇡{{ .Ahead }}{{ end }}{{ if gt .Behind 0 }} ⇣{{ .Behind }}{{ end }}{{ if .Working.Changed }} {{ .Working.String }}{{ end }}{{ if .Staging.Changed }} ✓{{ .Staging.String }}{{ end }}{{ if gt .StashCount 0 }} ≡{{ .StashCount }}{{ end }} ",
           "style": "plain",
           "type": "git"
         },
         {
-          "type": "kubectl",
+          "type": "node",
           "style": "plain",
-          "foreground": "#8BD5CA",
-          "foreground_templates": [
-            "{{ if not (or (contains \"orbstack\" .Context) (contains \"docker-desktop\" .Context)) }}#F5A97F{{ end }}"
-          ],
+          "foreground": "#A6DA95",
+          "template": "{{ if .Full }}󰎙 {{ .Full }} {{ end }}"
+        },
+        {
+          "type": "python",
+          "style": "plain",
+          "foreground": "#EED49F",
           "options": {
-            "parse_kubeconfig": true,
-            "display_error": false
+            "display_mode": "context",
+            "fetch_virtual_env": true
           },
-          "template": "{{ if .Context }}󱃾 {{ .Context }}{{ if .Namespace }}:{{ .Namespace }}{{ end }} {{ end }}"
+          "template": "{{ if .Full }}󰌠 {{ .Full }}{{ if .Venv }} ({{ .Venv }}){{ end }} {{ end }}"
+        },
+        {
+          "type": "go",
+          "style": "plain",
+          "foreground": "#7DC4E4",
+          "template": "{{ if .Full }}󰟓 {{ .Full }} {{ end }}"
+        },
+        {
+          "type": "rust",
+          "style": "plain",
+          "foreground": "#F5A97F",
+          "template": "{{ if .Full }}󱘗 {{ .Full }} {{ end }}"
         },
         {
           "style": "plain",
@@ -79,6 +101,32 @@
       "type": "rprompt",
       "overflow": "break",
       "segments": [
+        {
+          "type": "text",
+          "style": "plain",
+          "foreground": "#6E738D",
+          "foreground_templates": [
+            "{{ if eq .Env.DOTENV_PS_VPN \"up\" }}#A6DA95{{ end }}",
+            "{{ if eq .Env.DOTENV_PS_VPN \"suspended\" }}#EED49F{{ end }}",
+            "{{ if eq .Env.DOTENV_PS_VPN \"blocked\" }}#ED8796{{ end }}"
+          ],
+          "template": "{{ if .Env.DOTENV_PS_VPN }}󰖂 {{ .Env.DOTENV_PS_VPN }}  {{ end }}"
+        },
+        {
+          "type": "text",
+          "style": "plain",
+          "foreground": "#8AADF4",
+          "template": "{{ if .Env.DOTENV_PS_OP }}󰢁 {{ .Env.DOTENV_PS_OP }}  {{ end }}"
+        },
+        {
+          "type": "text",
+          "style": "plain",
+          "foreground": "#B7BDF8",
+          "foreground_templates": [
+            "{{ if or (eq .Env.DOTENV_PS_AGENT \"0\") (eq .Env.DOTENV_PS_AGENT \"none\") }}#ED8796{{ end }}"
+          ],
+          "template": "{{ if .Env.DOTENV_PS_AGENT }}󰣀 {{ if eq .Env.DOTENV_PS_AGENT \"none\" }}no agent{{ else if eq .Env.DOTENV_PS_AGENT \"0\" }}no keys{{ else }}{{ .Env.DOTENV_PS_AGENT }}{{ end }}  {{ end }}"
+        },
         {
           "type": "status",
           "style": "plain",
@@ -122,5 +170,61 @@
     ],
     "background": "transparent",
     "template": "❯ "
-  }
+  },
+  "tooltips": [
+    {
+      "type": "kubectl",
+      "style": "plain",
+      "foreground": "#8BD5CA",
+      "foreground_templates": [
+        "{{ if not (or (contains \"orbstack\" .Context) (contains \"docker-desktop\" .Context)) }}#F5A97F{{ end }}"
+      ],
+      "options": {
+        "parse_kubeconfig": true,
+        "display_error": false
+      },
+      "template": "󱃾 {{ .Context }}{{ if .Namespace }}:{{ .Namespace }}{{ end }}",
+      "tips": [
+        "kubectl",
+        "k",
+        "k9s",
+        "helm",
+        "kubectx",
+        "kubens",
+        "argocd"
+      ]
+    },
+    {
+      "type": "aws",
+      "style": "plain",
+      "foreground": "#F5A97F",
+      "tips": [
+        "aws",
+        "terraform",
+        "tofu",
+        "cdk"
+      ],
+      "template": "{{ if .Profile }}󰸏 {{ .Profile }}{{ if .Region }}@{{ .Region }}{{ end }}{{ end }}"
+    },
+    {
+      "type": "gcp",
+      "style": "plain",
+      "foreground": "#8AADF4",
+      "tips": [
+        "gcloud",
+        "gsutil",
+        "bq"
+      ],
+      "template": "{{ if .Project }}󱇶 {{ .Project }}{{ end }}"
+    },
+    {
+      "type": "az",
+      "style": "plain",
+      "foreground": "#7DC4E4",
+      "tips": [
+        "az"
+      ],
+      "template": "{{ if .Name }}󰠅 {{ .Name }}{{ end }}"
+    }
+  ]
 }

@@ -20,6 +20,43 @@ fi
 
 command -v oh-my-posh >/dev/null && eval "$(oh-my-posh init zsh --config "$HOME/.config/oh-my-posh/config.omp.json")"
 
+# State for the right prompt, which oh-my-posh reads from DOTENV_PS_*. Runs BEFORE its
+# precmd (so first in the array). Each part stays empty, and so hidden, where it does
+# not apply. Only file checks per prompt, except the agent: one ssh-add every 30 s,
+# since a forwarded agent answers from the Mac.
+#   DOTENV_PS_VPN    up | suspended | blocked | off — only where cisco-vpn is installed
+#   DOTENV_PS_OP     mac (forwarded to the Mac's 1Password) | token (service account)
+#   DOTENV_PS_AGENT  number of keys | 0 | none (no agent reachable)
+zmodload zsh/datetime
+_dotenv_prompt_state() {
+  local st="${XDG_STATE_HOME:-$HOME/.local/state}/dotenv" pid
+  if (( $+commands[cisco-vpn] )); then
+    if [[ -e $st/vpn.blocked ]]; then DOTENV_PS_VPN=blocked
+    elif [[ -e $st/vpn.suspended ]]; then DOTENV_PS_VPN=suspended
+    elif [[ -r /run/cisco-vpn/vpn.pid ]] && pid=$(</run/cisco-vpn/vpn.pid) && [[ -n $pid && -d /proc/$pid ]]; then DOTENV_PS_VPN=up
+    else DOTENV_PS_VPN=off
+    fi
+  else DOTENV_PS_VPN=
+  fi
+  if [[ -n ${OP_SERVICE_ACCOUNT_TOKEN:-} || -e ${XDG_CONFIG_HOME:-$HOME/.config}/dotenv/op-service-account-token ]]; then
+    DOTENV_PS_OP=token
+  elif [[ -S /tmp/dotenv-op.sock && -O /tmp/dotenv-op.sock ]]; then DOTENV_PS_OP=mac
+  else DOTENV_PS_OP=
+  fi
+  if (( EPOCHSECONDS - ${_dotenv_ps_agent_at:-0} >= 30 )) || [[ $SSH_AUTH_SOCK != "$_dotenv_ps_agent_sock" ]]; then
+    _dotenv_ps_agent_at=$EPOCHSECONDS _dotenv_ps_agent_sock=$SSH_AUTH_SOCK
+    local keys rc
+    keys=$(timeout 2 ssh-add -l 2>/dev/null); rc=$?
+    case $rc in
+      0) DOTENV_PS_AGENT=${#${(f)keys}} ;;
+      1) DOTENV_PS_AGENT=0 ;;          # an agent, without keys (1Password locked?)
+      *) DOTENV_PS_AGENT=none ;;
+    esac
+  fi
+  export DOTENV_PS_VPN DOTENV_PS_OP DOTENV_PS_AGENT
+}
+precmd_functions=(_dotenv_prompt_state ${precmd_functions:#_dotenv_prompt_state})
+
 typeset -gA DOTENV_PROJECT_COLOR_MAP=(
   hsg        '#a6da95'   # green
   bechterew  '#8aadf4'   # blue
