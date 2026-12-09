@@ -34,10 +34,12 @@ vm doctor [--fix]                    # check host + VMs, repair what is safe to
 ```
 
 **VS Code.** In a VM, `code ./asdf` (or `code` for the current directory) opens it in VS
-Code on the Mac, connected to the VM over Remote-SSH: the editor's terminal and
-extensions run in the VM. For that, `chezmoi apply` on the Mac adds one `Include` line
-for Lima's ssh configs to the top of `~/.ssh/config` and installs the Remote-SSH
-extension when VS Code's `code` command is there.
+Code on the Mac, connected to the VM over Remote-SSH: a folder in a window of its own, a
+file in an editor; the editor's terminal and extensions run in the VM. `chezmoi apply`
+adds one `Include` line for Lima's ssh configs to the top of `~/.ssh/config`; VS Code
+offers to install Remote-SSH the first time. Not from an ai VM: over Remote-SSH the
+remote can run code on the Mac. Like `vm shell`, it rides Lima's connection, so signing
+and pushing from VS Code use the agent of whatever started the VM.
 
 | Profile | Adds | cpu / GiB RAM / GiB disk |
 |---|---|---|

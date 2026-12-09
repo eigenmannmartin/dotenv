@@ -97,11 +97,6 @@ if have brew; then
   brew bundle --no-upgrade --file "{{ .chezmoi.sourceDir | dir }}/Brewfile" || echo "WARN: brew bundle had failures"
   # --no-upgrade keeps an installed Lima, and the Lima template needs a recent one.
   brew upgrade lima 2>/dev/null || true
-  # `code` in a VM opens VS Code here over Remote-SSH.
-  if have code && ! code --list-extensions 2>/dev/null | grep -qix ms-vscode-remote.remote-ssh; then
-    code --install-extension ms-vscode-remote.remote-ssh >/dev/null 2>&1 \
-      || echo "WARN: VS Code's Remote-SSH extension did not install"
-  fi
 
   # Prune broken zsh completion symlinks (Docker cask rename orphaned _docker links) so compinit doesn't error; -L follows links so only dead ones match.
   _bsf="$(brew --prefix 2>/dev/null)/share/zsh/site-functions"

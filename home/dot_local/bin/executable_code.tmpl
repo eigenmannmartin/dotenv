@@ -3,13 +3,21 @@
 # code [path…] — open a path of this VM in VS Code on the Mac, connected to the VM over
 # Remote-SSH (host lima-<name>), through the Mac's url-opener like open-url. Inside VS
 # Code's own terminal its `code` comes first on PATH.
+{{ if has "ai" .features -}}
+echo "code: not from an isolated ai VM — over Remote-SSH it could run code on the Mac" >&2
+exit 1
+{{ end -}}
 name=$(hostname -s)
 case "$name" in lima-*) ;; *) echo "code: not in a Lima VM ($name)" >&2; exit 1 ;; esac
 [ "$#" -gt 0 ] || set -- .
 for p in "$@"; do
+  case $p in -*) echo "code: options are not supported here: $p" >&2; exit 2 ;; esac
   abs=$(realpath -m -- "$p") || exit 1
-  [ -d "$abs" ] && abs="${abs%/}/"   # a trailing slash makes VS Code open it as a folder
   enc=$(printf '%s' "$abs" | sed 's/%/%25/g; s/ /%20/g; s/#/%23/g; s/?/%3F/g')
+  # VS Code opens a remote link as a folder unless it ends in :<line>.
+  if [ -d "$abs" ]; then enc="$enc?windowId=_blank"   # a window of its own
+  else case $abs in *.code-workspace) ;; *) enc="$enc:1" ;; esac   # an editor; a new file saves there
+  fi
   "$(dirname "$0")/open-url" "vscode://vscode-remote/ssh-remote+$name$enc"
 done
 {{ end -}}
