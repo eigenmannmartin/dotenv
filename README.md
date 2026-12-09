@@ -39,7 +39,7 @@ vm doctor [--fix]                    # check host + VMs, repair what is safe to
 | `min` | zsh, tmux, prompt, atuin, fzf/ripgrep/bat/eza/zoxide/delta/fd | 2 / 2 / 20 |
 | `devlite` | neovim + LazyVim, lazygit, node, jq, direnv, gh, devcontainer CLI + `dx` | 2 / 4 / 30 |
 | `dev` | `devlite` + lazydocker, dive | 2 / 4 / 40 |
-| `k8s` | kubectl, k9s, sofka, helm, helmfmt, argocd | 2 / 4 / 40 |
+| `k8s` | kubectl, k9s, helm, helmfmt, argocd | 2 / 4 / 40 |
 | `vpn` | openconnect + [`cisco-vpn`](#cisco-vpn-entra-id-sso-from-the-lima-vm) | 2 / 4 / 30 |
 | `ai` | Claude Code, Codex, [Backlog.md](#backlogmd-boards) — **isolated**, see below | 4 / 8 / 60 |
 | `docker` | docker engine + compose, for [devcontainers](#dev-containers) | 4 / 8 / 80 |
@@ -166,7 +166,7 @@ Develop with `go -C cli test ./... && sh cli/build.sh ~/.local/bin/dotenv-tools`
 | Terminal | kitty config + theme, tmux config and its popups (`M-f` projects, `M-s` ssh) | tmux config, terminfo for kitty |
 | Shell | a minimal `~/.zshrc` (1Password agent socket), `~/.zshenv`, `~/.zprofile` | full zsh: oh-my-posh prompt, atuin, fzf-tab, aliases |
 | Tools | `vm`, the Lima template | `dx`, `secrets`, `git-signing`, `dotenv-persist`, `dotenv-maint`, `cisco-vpn`, … |
-| Configs | — | nvim, lazygit, gh-dash, direnv, k9s, sofka, git ignore — by feature |
+| Configs | — | nvim, lazygit, gh-dash, direnv, k9s, git ignore — by feature |
 
 [`home/.chezmoiignore`](home/.chezmoiignore) decides; chezmoi stops managing a file
 that becomes ignored but does not delete it.

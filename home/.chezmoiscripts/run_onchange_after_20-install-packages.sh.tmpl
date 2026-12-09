@@ -32,7 +32,7 @@ have() { command -v "$1" >/dev/null 2>&1; }
 # <owner/repo> <binary> <asset-template>
 #   %V = version, %A = uname-style arch (x86_64|arm64), %G = Go-style arch (amd64|arm64),
 #   %R = Rust-triple arch (x86_64|aarch64)
-# Projects disagree on the arch token — lazygit ships x86_64, k9s ships amd64, sofka
+# Projects disagree on the arch token — lazygit ships x86_64, k9s ships amd64, atuin
 # ships aarch64 — and getting it wrong is invisible on one arch (uname and Go agree on
 # "arm64", uname and Rust on "x86_64") while 404ing on the other, so each caller states
 # which spelling it needs.
@@ -231,10 +231,6 @@ if ! have yq; then
   curl -fLso "$HOME/.local/bin/yq" "https://github.com/mikefarah/yq/releases/latest/download/yq_linux_${_garch}" \
     && chmod +x "$HOME/.local/bin/yq" || { rm -f "$HOME/.local/bin/yq"; echo "WARN: yq download failed"; }
 fi
-# sofka — k9s reimagined in Rust: generic CRD pipeline, Flux/Argo actions built in,
-# `X` incident view. Kept alongside k9s rather than replacing it.
-gh_release_install nklmilojevic/sofka sofka 'sofka-v%V-%R-unknown-linux-gnu.tar.gz'
-
 # argocd — publishes bare binaries rather than release tarballs, so
 # gh_release_install cannot unpack it; `latest/download` also spares the version
 # lookup. Login persists across VMs via dotenv-persist (.config/argocd/config).
@@ -249,39 +245,6 @@ if ! have argocd; then
   fi
   rm -f "$_atmp"
   unset _atmp
-fi
-
-# amtui — k9s-style TUI for Alertmanager (alerts, silences). The HSG ingress
-# (alertmanager.hpcmgmt.unisg.ch) sits behind SSO, so point it at a port-forward:
-#   kubectl -n monitoring-prometheus port-forward svc/monitoring-prometheus-kube-alertmanager 9093 &
-#   amtui --host localhost --port 9093
-gh_release_install pehlicd/amtui amtui 'amtui_v%V_linux_%G.tar.gz'
-
-# runai — the Run:ai researcher CLI. Every control-plane download endpoint sits
-# behind SSO (bearer token), so a fresh box can only bootstrap from the login that
-# dotenv-persist carries over in ~/.runai/authentication.json — the CLI refreshes
-# that token whenever it is used on any box sharing the store. The dist path is
-# unversioned on purpose: the control plane serves the build matching itself, and
-# the CLI keeps itself current afterwards (`runai upgrade` installs into
-# ~/.runai/bin, which zshrc then prefers over this bootstrap copy).
-if ! have runai && [ ! -x "$HOME/.runai/bin/runai" ]; then
-  _rauth="$HOME/.runai/authentication.json"
-  if [ -r "$_rauth" ]; then
-    echo "==> installing runai CLI"
-    _rtok="$(sed -n 's/.*"accessToken":[[:space:]]*"\([^"]*\)".*/\1/p' "$_rauth" | base64 -d 2>/dev/null)"
-    _rtmp="$(mktemp)"
-    if [ -n "$_rtok" ] && curl -fLso "$_rtmp" -m 60 -H "Authorization: Bearer $_rtok" \
-        "https://runai.hpc.unisg.ch/api/v1/cli-exposer/dist/linux/${_garch}/runai"; then
-      install -m755 "$_rtmp" "$HOME/.local/bin/runai"
-    else
-      echo "WARN: runai download failed — VPN down, or the persisted token is stale" \
-           "(it lives ~a day; running runai on any other box refreshes it). Re-run after fixing either."
-    fi
-    rm -f "$_rtmp"
-  else
-    echo "WARN: runai skipped — no persisted ~/.runai/authentication.json (log in once on a box with dotenv-persist active)"
-  fi
-  unset _rauth _rtok _rtmp
 fi
 
 # kubectl publishes a bare binary on dl.k8s.io rather than a GitHub release tarball,

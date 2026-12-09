@@ -27,8 +27,6 @@ var defaultPersistPaths = []string{
 	".config/gh/hosts.yml",
 	".config/git/identity",
 	".config/dotenv/op-service-account-token",
-	".runai/authentication.json",
-	".runai/config.json",
 	".config/argocd/config",
 	".ssh/id_ed25519_vm",
 	".ssh/id_ed25519_vm.pub",

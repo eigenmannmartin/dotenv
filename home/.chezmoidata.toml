@@ -5,7 +5,7 @@
 #   core     zsh, tmux, prompt, atuin, fzf/ripgrep/bat/eza/zoxide/delta/fd
 #   devlite  neovim + LazyVim, lazygit, node, jq, direnv, gh, devcontainer CLI
 #   dev      devlite + lazydocker, dive
-#   k8s      kubectl, k9s, sofka, helm, argocd
+#   k8s      kubectl, k9s, helm, argocd
 #   vpn      openconnect + cisco-vpn
 #   ai       claude, codex, backlog
 #   docker   docker engine + compose

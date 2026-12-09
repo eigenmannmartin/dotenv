@@ -12,7 +12,6 @@
 
 {{ if not (has "k8s" .features) }}
 .config/k9s
-.config/sofka
 {{ end }}
 
 {{ if not (has "vpn" .features) }}
@@ -26,7 +25,6 @@
 .config/atuin
 .config/dotenv
 .config/git
-.local/bin/hpc-alerts
 .local/bin/osc52-copy
 .local/bin/pbcopy
 .local/bin/cisco-vpn
@@ -35,7 +33,6 @@
 .config/direnv
 .config/lazygit
 .config/k9s
-.config/sofka
 .local/bin/dx
 .local/bin/secrets
 .local/bin/git-signing
