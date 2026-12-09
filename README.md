@@ -160,7 +160,7 @@ secrets token                     # paste this box's service-account token (hidd
   below it); anything else is refused on the Mac before op runs. A request shows an alert
   on the Mac with the VM, what asks there (an `op` command, `secrets`, or a `.envrc`), its
   directory and the refs: Return allows once, ⌘Return those refs for 10 minutes, ⇧⌘Return
-  the whole scope for 10 minutes (either only until the scope changes), Esc denies; Tab
+  the whole scope for 10 minutes (either until `vm op` sets or ends the scope), Esc denies; Tab
   moves between the buttons, as `chezmoi apply` turns on macOS Keyboard navigation.
   1Password's own Touch ID prompt comes on top, at most once per 10 minutes of use.
   `use_op` and `secrets run` ask once for all their refs (`secrets run`
@@ -168,6 +168,7 @@ secrets token                     # paste this box's service-account token (hidd
   reaches the Mac through the ssh connection that `vm` keeps open to it. The account is
   the one `OP_ACCOUNT` names when you run `vm op`, else op's default. `vm op work` shows
   the scope, `vm op work off` ends it, and setting it again also restores a lost forward.
+  `~/.local/state/dotenv/op-work.log` on the Mac lists each request and its answer.
   A VM has no scope until you give it one, and `vm rm` removes it.
 - **A service-account token** in `~/.config/dotenv/op-service-account-token`, for a VM that
   runs without you at the Mac: `vm new … --op-token op://…` fills it (only the reference

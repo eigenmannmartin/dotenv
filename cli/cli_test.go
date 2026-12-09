@@ -595,10 +595,10 @@ func TestOpAnswer(t *testing.T) {
 	if r := h.answer(opRequest{Refs: []string{"op://Dev/g/h"}, For: "secrets get X", Dir: "~/app"}, func() bool { return false }); r.Error != "" || len(r.Values) != 0 || count("ops") != n {
 		t.Errorf("gone requester: %+v", r)
 	}
-	if r := h.answer(opRequest{}, there); r.Error != "" {
+	if r := h.serve(opRequest{}, there); r.Error != "" || r.Build != version {
 		t.Errorf("ping: %+v", r)
 	}
-	if b, _ := os.ReadFile(filepath.Join(d, "shown")); !strings.Contains(string(b), "op · box wants a secret\nop://Dev/a/b\n\nvia secrets get X\nin ~/app\n\nall: op://Dev/*\nfrom work\nAllow this for 10 minutes\n") {
+	if b, _ := os.ReadFile(filepath.Join(d, "shown")); !strings.Contains(string(b), "op · box wants a secret\nop://Dev/a/b\n\nvia secrets get X\nin ~/app\n\nscope: op://Dev/*\nfrom work\nAllow this for 10 minutes\n") {
 		t.Errorf("the dialog's text:\n%s", b)
 	}
 	// What the VM says is one short line of letters and ASCII, after the refs.
@@ -612,8 +612,19 @@ func TestOpAnswer(t *testing.T) {
 	if b, _ := os.ReadFile(filepath.Join(d, "shown")); !strings.Contains(string(b), "via "+strings.Repeat("y", 80)+"…\n") {
 		t.Errorf("long: %s", b)
 	}
+	answer("echo all")
+	h.answer(opRequest{Refs: []string{"op://Dev/z/z"}}, there)
+	n = count("asked")
+	later := time.Now().Add(time.Second)
+	os.Chtimes(opScopeFile("box"), later, later) // vm op sets the same scope again
+	if h.answer(opRequest{Refs: []string{"op://Dev/z/z"}}, there); count("asked") != n+1 {
+		t.Errorf("setting the scope again ends the grants: asked %d, want %d", count("asked"), n+1)
+	}
+	if b, _ := os.ReadFile(filepath.Join(d, "dotenv", "op-box.log")); !strings.Contains(string(b), "op://Dev/z/z: all\n") || !strings.Contains(string(b), ": allowed for 10 minutes\n") {
+		t.Errorf("the log:\n%s", b)
+	}
 	scope("")
-	if r := h.answer(opRequest{}, there); !strings.Contains(r.Error, "no 1Password scope") {
+	if r := h.serve(opRequest{}, there); !strings.Contains(r.Error, "no 1Password scope") {
 		t.Errorf("ping without scope: %+v", r)
 	}
 	for p, want := range map[string]bool{"op://Dev/*": true, "op://Dev/item/*": true, "op://Dev*": false, "op://*": false, "op://Dev/*/x": false} {
@@ -853,6 +864,7 @@ func TestOpTemplate(t *testing.T) {
 		"w: {{ op://${VAULT:-dev}/db/pw }}":                  "w: D3",
 		`{{ "{{ op://prod/db/pw }}" }} $HOME`:                "{{ op://prod/db/pw }} $HOME",
 		"{{ op://v/My Item/f }}":                             "SP",
+		"{{ op://prod/db/pw }}op://dev/db/pw":                "S3D3",
 	} {
 		if got := parseTmpl(in, look).render(val); got != want {
 			t.Errorf("%q: %q, want %q", in, got, want)
@@ -874,9 +886,13 @@ line 2"
 URL=postgres://u:{{ op://prod/db/pw }}@h
 =nokey
 G=a#b
+H= # e.g. op://prod/db/pw
+I=\op://prod/db/pw C:\Users\me
+J="a\nb \d \\"
 `, env)
 	want := map[string]string{"A": "1", "B": "two words", "C": "s3cr#t", "D": `$HOME and \n`, "E": "/h/x 1 $HOME",
-		"F": "line 1\nline 2", "URL": "postgres://u:{{ op://prod/db/pw }}@h", "G": "a#b"}
+		"F": "line 1\nline 2", "URL": "postgres://u:{{ op://prod/db/pw }}@h", "G": "a#b", "H": "",
+		"I": `\op://prod/db/pw C:\Users\me`, "J": "a\nb \\d \\"}
 	if len(keys) != len(want) {
 		t.Errorf("keys: %q", keys)
 	}

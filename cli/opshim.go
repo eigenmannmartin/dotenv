@@ -70,9 +70,27 @@ func opMain(args []string) {
 	}
 	if os.Getenv("OP_SERVICE_ACCOUNT_TOKEN") != "" || exists(opTokenFile()) || !opSockMine() {
 		needOp() // installs op when missing, and dies when there is nothing to sign in with
-		if cmd == "run" && len(opEnv) > 0 && dash < len(args) {
+		if cmd == "run" && len(opEnv) > 0 {
 			// What op runs must not get the token from the file (as with secrets run).
-			args = append(args[:dash+1:dash+1], append([]string{"env", "-u", "OP_SERVICE_ACCOUNT_TOKEN"}, args[dash+1:]...)...)
+			at, ins := dash+1, []string{"env", "-u", "OP_SERVICE_ACCOUNT_TOKEN"}
+			if dash == len(args) { // the command starts at the first word after run and its flags
+				ins = append([]string{"--"}, ins...)
+				for i, run := 0, false; i < len(args); i++ {
+					k := strings.SplitN(args[i], "=", 2)[0]
+					if takes, ok := opGlobals[k]; (ok && takes || k == "--env-file") && !strings.Contains(args[i], "=") {
+						i++
+					} else if !strings.HasPrefix(args[i], "-") {
+						if run {
+							at = i
+							break
+						}
+						run = true
+					}
+				}
+			}
+			if at < len(args) { // no command: op says so itself
+				args = append(args[:at:at], append(ins, args[at:]...)...)
+			}
 		}
 		execReplace(opEnv, realOp(), args...)
 	}
@@ -225,8 +243,8 @@ func opMain(args []string) {
 		ts, refs := map[string]opTmpl{}, []string{}
 		for k, v := range env {
 			t := opTmpl{}
-			if strings.HasPrefix(v, "op://") {
-				t = opTmpl{{opVars(v, lookFold(env)), true}}
+			if r := opVars(v, lookFold(env)); strings.HasPrefix(v, "op://") && (!fromFile[k] || validRef(r)) {
+				t = opTmpl{{r, true}}
 			} else if fromFile[k] {
 				t = parseTmpl(v, lookFold(env))
 			}
@@ -295,7 +313,7 @@ func opMain(args []string) {
 // op://… on its own — not after a letter, digit, - + \ or ., and up to the first character
 // other than those, ? _ and / — with $VAR, ${VAR} and ${VAR:-default} in the ref.
 var (
-	tmplRef = regexp.MustCompile(`\{\{\s*("(?:[^"\\]|\\.)*"|op://.*?)\s*\}\}|(^|[^A-Za-z0-9+\\.-])(op://(?:[A-Za-z0-9?_./-]|\$[A-Za-z_]\w*|\$\{[^}]*\})+)`)
+	tmplRef = regexp.MustCompile(`\{\{\s*("(?:[^"\\]|\\.)*"|op://.*?)\s*\}\}|op://(?:[A-Za-z0-9?_./-]|\$[A-Za-z_]\w*|\$\{[^}]*\})+`)
 	tmplVar = regexp.MustCompile(`\$(?:([A-Za-z_]\w*)|\{\s*([A-Za-z_]\w*)\s*(?::-([^}]*))?\})`)
 )
 
@@ -310,16 +328,18 @@ type opPart struct {
 func parseTmpl(s string, look func(string) (string, bool)) opTmpl {
 	t, last := opTmpl{}, 0
 	for _, m := range tmplRef.FindAllStringSubmatchIndex(s, -1) {
-		start, text, ref := m[0], "", true
+		text, ref := "", true
 		switch {
 		case m[2] >= 0 && s[m[2]] == '"':
 			text, ref = strings.ReplaceAll(s[m[2]+1:m[3]-1], `\"`, `"`), false
 		case m[2] >= 0:
 			text = opVars(s[m[2]:m[3]], look)
-		default: // the character before op:// stays
-			start, text = m[6], opVars(s[m[6]:m[7]], look)
+		case m[0] > 0 && strings.IndexByte("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+\\.-", s[m[0]-1]) >= 0:
+			continue // part of a word, or escaped: no ref
+		default:
+			text = opVars(s[m[0]:m[1]], look)
 		}
-		t = append(t, opPart{s[last:start], false}, opPart{text, ref})
+		t = append(t, opPart{s[last:m[0]], false}, opPart{text, ref})
 		last = m[1]
 	}
 	return append(t, opPart{s[last:], false})
@@ -385,6 +405,7 @@ func opEnvFile(name, src string, env map[string]string) (keys []string) {
 		if k = strings.TrimSpace(strings.TrimPrefix(k, "export ")); !ok || k == "" || k[0] == '#' {
 			continue
 		}
+		raw := v
 		v = strings.TrimSpace(v)
 		if v != "" && (v[0] == '"' || v[0] == '\'') {
 			q, i := v[0], 1
@@ -404,16 +425,17 @@ func opEnvFile(name, src string, env map[string]string) (keys []string) {
 				v += "\n" + l
 			}
 			if v = v[1:i]; q == '"' {
-				v = opExpand(v, look)
+				v = opExpand(v, look, q)
 			}
 		} else {
+			v = raw // a # after a space starts a comment, also right after =
 			for i := 1; i < len(v); i++ {
 				if v[i] == '#' && (v[i-1] == ' ' || v[i-1] == '\t') {
-					v = strings.TrimSpace(v[:i])
+					v = v[:i]
 					break
 				}
 			}
-			v = opExpand(v, look)
+			v = opExpand(strings.TrimSpace(v), look, 0)
 		}
 		env[k] = v
 		keys = append(keys, k)
@@ -421,12 +443,19 @@ func opEnvFile(name, src string, env map[string]string) (keys []string) {
 	return keys
 }
 
-// opExpand: \x is x, and $VAR / ${VAR} / ${VAR:-default} are expanded.
-func opExpand(s string, look func(string) (string, bool)) string {
+// opExpand expands $VAR, ${VAR} and ${VAR:-default}. A backslash escapes \ and $, and in
+// double quotes " and \n \r \t; before anything else it stays (\op:// is no ref).
+func opExpand(s string, look func(string) (string, bool), q byte) string {
+	esc := map[byte]string{'\\': `\`, '$': "$"}
+	if q == '"' {
+		esc['"'], esc['n'], esc['r'], esc['t'] = `"`, "\n", "\r", "\t"
+	}
 	var b strings.Builder
 	for i := 0; i < len(s); i++ {
-		if s[i] == '\\' && i+1 < len(s) {
+		if s[i] == '\\' && i+1 < len(s) && esc[s[i+1]] != "" {
 			i++
+			b.WriteString(esc[s[i]])
+			continue
 		} else if s[i] == '$' {
 			if m := tmplVar.FindStringIndex(s[i:]); m != nil && m[0] == 0 {
 				b.WriteString(opVars(s[i:i+m[1]], look))

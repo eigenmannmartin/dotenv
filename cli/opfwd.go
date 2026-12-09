@@ -40,6 +40,7 @@ type opReply struct {
 	Values []string `json:"values,omitempty"`
 	Raw    [][]byte `json:"raw,omitempty"` // the same, byte for byte (a file attachment)
 	Error  string   `json:"error,omitempty"`
+	Build  string   `json:"build,omitempty"` // the helper's dotenv-tools, in answer to a ping
 }
 
 // A ref is op://vault/item[/section]/field[?attribute=…]; a scope entry is a ref, or
@@ -71,6 +72,18 @@ func opScope(name string) (scope []string, account string) {
 		}
 	}
 	return scope, account
+}
+
+func opNoScope(name string) string {
+	return fmt.Sprintf("'%s' has no 1Password scope on the Mac (vm op %s …)", name, name)
+}
+
+// note adds a line to the VM's log on the Mac: each request and its answer.
+func (h *opHelper) note(format string, a ...any) {
+	if f, err := os.OpenFile(filepath.Join(stateDir(), "op-"+h.name+".log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
+		fmt.Fprintf(f, "%s %s[%d] %s\n", time.Now().Format(time.DateTime), version, os.Getpid(), fmt.Sprintf(format, a...))
+		f.Close()
+	}
 }
 
 func inScope(ref string, scope []string) bool {
@@ -141,15 +154,29 @@ func opEnsure(name string) bool {
 	if s, _ := opScope(name); len(s) == 0 || len(sock) > 86 {
 		return false
 	}
-	up := func() bool {
-		c, err := net.Dial("unix", sock)
-		if err == nil {
-			c.Close()
+	up := func() (bool, string) {
+		c, err := net.DialTimeout("unix", sock, time.Second)
+		if err != nil {
+			return false, ""
 		}
-		return err == nil
+		defer c.Close()
+		_ = c.SetDeadline(time.Now().Add(3 * time.Second))
+		var r opReply
+		if json.NewEncoder(c).Encode(opRequest{}) != nil || json.NewDecoder(c).Decode(&r) != nil {
+			return true, "?" // no answer in time: busy, not old
+		}
+		return true, r.Build
 	}
-	if up() {
-		return true
+	if ok, build := up(); ok && build != "" {
+		return true // a newer build takes over by itself (opServe)
+	} else if ok { // a helper from before that: replace it
+		_ = exec.Command("pkill", "-f", "vm op-serve "+name+"$").Run()
+		for i := 0; i < 20; i++ {
+			if ok, _ := up(); !ok {
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
 	}
 	self, err := selfPath()
 	if err != nil {
@@ -162,7 +189,10 @@ func opEnsure(name string) bool {
 		return false
 	}
 	_ = c.Process.Release()
-	for i := 0; i < 20 && !up(); i++ {
+	for i := 0; i < 20; i++ {
+		if ok, _ := up(); ok {
+			break
+		}
 		time.Sleep(50 * time.Millisecond)
 	}
 	return true
@@ -173,8 +203,14 @@ type opHelper struct {
 	name    string
 	turn    chan struct{}        // one request, and so one dialog, at a time
 	waiting atomic.Int32         // requests queued for their turn
+	conns   atomic.Int32         // connections not yet answered
 	granted map[string]time.Time // allowed for 10 minutes: ref → until; "" → the whole scope
 	under   string               // the scope those grants were given under
+}
+
+type opGrants struct {
+	Under   string
+	Granted map[string]time.Time
 }
 
 func opServe(name string) {
@@ -205,6 +241,11 @@ func opServe(name string) {
 	}
 	_ = os.Chmod(sock, 0o600)
 	h := &opHelper{name: name, turn: make(chan struct{}, 1), granted: map[string]time.Time{}}
+	var g opGrants // carried over from the build before (below)
+	if json.Unmarshal([]byte(os.Getenv("DOTENV_OP_GRANTS")), &g) == nil && g.Granted != nil {
+		h.under, h.granted = g.Under, g.Granted
+	}
+	_ = os.Unsetenv("DOTENV_OP_GRANTS")
 	was, _ := os.Stat(self)
 	go func() {
 		for range time.Tick(time.Minute) {
@@ -212,12 +253,17 @@ func opServe(name string) {
 				_ = os.Remove(sock)
 				os.Exit(0)
 			}
-			// dotenv-tools was updated: go on as the new one, between two requests (the
-			// process stays, and with it 1Password's authorization).
-			if now, err := os.Stat(self); err == nil && was != nil && !os.SameFile(now, was) {
+			// dotenv-tools was updated: go on as the new one while no request is open, with
+			// the grants (the process stays, and with it 1Password's authorization).
+			if now, err := os.Stat(self); err == nil && was != nil && !os.SameFile(now, was) && h.conns.Load() == 0 {
 				select {
 				case h.turn <- struct{}{}:
-					_ = syscall.Exec(self, []string{self, "vm", "op-serve", name}, os.Environ())
+					if h.conns.Load() == 0 {
+						b, _ := json.Marshal(opGrants{h.under, h.granted})
+						_ = os.Setenv("DOTENV_OP_GRANTS", string(b))
+						h.note("updated: going on as %s", self)
+						_ = syscall.Exec(self, []string{self, "vm", "op-serve", name}, os.Environ())
+					}
 					<-h.turn
 				default:
 				}
@@ -229,7 +275,9 @@ func opServe(name string) {
 		if err != nil {
 			os.Exit(1)
 		}
+		h.conns.Add(1)
 		go func(c net.Conn) {
+			defer h.conns.Add(-1)
 			defer c.Close()
 			_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
 			var req opRequest
@@ -252,6 +300,12 @@ func hungUp(c net.Conn) bool {
 }
 
 func (h *opHelper) serve(req opRequest, there func() bool) opReply {
+	if len(req.Refs) == 0 { // a ping, or secrets check: no dialog, so no turn to wait for
+		if s, _ := opScope(h.name); len(s) == 0 {
+			return opReply{Error: opNoScope(h.name)}
+		}
+		return opReply{Build: version}
+	}
 	if h.waiting.Add(1) > 4 {
 		h.waiting.Add(-1)
 		return opReply{Error: "too many requests waiting on the Mac"}
@@ -275,9 +329,7 @@ func (h *opHelper) answer(req opRequest, there func() bool) opReply {
 	scope, account := opScope(h.name)
 	switch {
 	case len(scope) == 0:
-		return opReply{Error: fmt.Sprintf("'%s' has no 1Password scope on the Mac (vm op %s …)", h.name, h.name)}
-	case len(refs) == 0: // secrets check
-		return opReply{}
+		return opReply{Error: opNoScope(h.name)}
 	case len(refs) > 64:
 		return opReply{Error: "ask for at most 64 refs at once"}
 	}
@@ -289,17 +341,26 @@ func (h *opHelper) answer(req opRequest, there func() bool) opReply {
 	if realOp() == "" {
 		return opReply{Error: "no 1Password CLI on the Mac (brew install --cask 1password-cli)"}
 	}
-	// A grant holds for the refs it was given for, under the scope it was given under.
-	if under := account + "\n" + strings.Join(scope, "\n"); under != h.under {
+	// A grant holds for the refs it was given for, under the scope it was given under:
+	// setting a scope with vm op, or taking it off, ends every grant.
+	under := account + "\n" + strings.Join(scope, "\n")
+	if fi, err := os.Stat(opScopeFile(h.name)); err == nil {
+		under += "\n" + fi.ModTime().String()
+	}
+	if under != h.under {
 		h.granted, h.under = map[string]time.Time{}, under
 	}
 	now := time.Now().Round(0) // the wall clock: time asleep counts
+	answer := "allowed for 10 minutes"
 	for _, r := range refs {
 		if now.Before(h.granted[""]) {
 			break
 		}
 		if !now.Before(h.granted[r]) {
-			switch opApprove(h.name, account, scope, req) {
+			var how string
+			answer, how = opApprove(h.name, account, scope, req)
+			h.note("%s: %s%s", strings.Join(refs, " "), answer, how)
+			switch answer {
 			case "all":
 				h.granted[""] = now.Add(10 * time.Minute)
 			case "these":
@@ -313,13 +374,17 @@ func (h *opHelper) answer(req opRequest, there func() bool) opReply {
 			break
 		}
 	}
+	if answer == "allowed for 10 minutes" {
+		h.note("%s: %s", strings.Join(refs, " "), answer)
+	}
 	if !there() {
 		return opReply{}
 	}
 	return opReadAll(account, refs)
 }
 
-// opApprove asks on the Mac: "once", "these", "all", or "" (denied; also no answer in time).
+// opApprove asks on the Mac: "once", "these" or "all" allow; anything else is a no. how
+// says when the plain dialog stood in for the alert, and why.
 // An alert that takes the keyboard: Return allows once, ⌘Return these refs for 10 minutes,
 // ⇧⌘Return the whole scope for 10 minutes, Esc denies, Tab moves between the buttons.
 const opAlertJS = `ObjC.import('AppKit')
@@ -350,7 +415,7 @@ const opDialogAS = `on run argv
 	display dialog (item 2 of argv) with title (item 1 of argv) buttons {"Deny", item 3 of argv, "Allow once"} default button "Allow once" cancel button "Deny" giving up after 80
 end run`
 
-func opApprove(name, account string, scope []string, req opRequest) string {
+func opApprove(name, account string, scope []string, req opRequest) (answer, how string) {
 	shown := func(s string) string { // the VM's own words: one short line of letters and ASCII
 		var b strings.Builder
 		for n, r := range []rune(strings.Join(strings.Fields(s), " ")) {
@@ -378,26 +443,32 @@ func opApprove(name, account string, scope []string, req opRequest) string {
 	if req.Dir != "" {
 		info += "\nin " + shown(req.Dir)
 	}
-	info += "\n\nall: " + strings.Join(scope, " ")
+	info += "\n\nscope: " + strings.Join(scope, " ")
 	if account != "" {
 		info += "\nfrom " + account
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	b, err := exec.CommandContext(ctx, "osascript", "-l", "JavaScript", "-e", opAlertJS, title, info, these).Output()
+	var stderr strings.Builder
+	alert := exec.CommandContext(ctx, "osascript", "-l", "JavaScript", "-e", opAlertJS, title, info, these)
+	alert.Stderr = &stderr
+	b, err := alert.Output()
 	if err != nil && ctx.Err() == nil {
+		how = " (the plain dialog: the alert failed: " + strings.TrimSpace(err.Error()+" "+stderr.String()) + ")"
 		b, _ = exec.CommandContext(ctx, "osascript", "-e", opDialogAS, title, info, these).Output()
 	}
 	switch s := strings.TrimSpace(string(b)); {
 	case ctx.Err() != nil:
+		return "no answer in time", how
 	case s == "once" || strings.Contains(s, "button returned:Allow once"):
-		return "once"
+		return "once", how
 	case s == "these" || strings.Contains(s, "button returned:"+these):
-		return "these"
+		return "these", how
 	case s == "all":
-		return "all"
+		return "all", how
+	default:
+		return "denied", how
 	}
-	return ""
 }
 
 // opReadAll reads every ref with one op call, so at most one Touch ID prompt: op run puts
