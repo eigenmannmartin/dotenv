@@ -9,3 +9,8 @@
 #   ai       claude, codex, backlog
 #   docker   docker engine + compose, devcontainer CLI + dx
 features = ["core"]
+
+# Port of the Mac's url-opener (Library/LaunchAgents/dev.dotenv.url-opener.plist),
+# listening on the Mac's loopback. A Lima guest reaches it as host.lima.internal,
+# which is how `open-url` in a VM opens links in the Mac's browser.
+urlOpenerPort = 47321

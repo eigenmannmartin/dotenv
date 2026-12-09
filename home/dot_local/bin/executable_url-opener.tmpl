@@ -1,0 +1,18 @@
+{{ if eq .chezmoi.os "darwin" -}}
+#!/bin/bash
+# url-opener — the Mac end of `open-url`. launchd runs one copy per connection
+# (inetd mode, see ~/Library/LaunchAgents/dev.dotenv.url-opener.plist) with the
+# socket as stdin/stdout: read one URL, `open` it in the default browser, answer ok.
+#
+# The listener is on 127.0.0.1 only; Lima guests get there via host.lima.internal.
+# Anything that can reach it can open a web page, nothing more: only http(s) URLs
+# without whitespace or control characters are accepted, so no file://, no app
+# schemes, and nothing `open` could read as an option.
+IFS= read -r -t 5 url || exit 0
+url="${url%$'\r'}"
+if [[ "$url" =~ ^https?://[^[:space:][:cntrl:]]+$ ]] && /usr/bin/open "$url" >/dev/null 2>&1; then
+  echo ok
+else
+  echo "refused"
+fi
+{{ end -}}

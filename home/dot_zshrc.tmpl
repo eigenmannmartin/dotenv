@@ -80,6 +80,9 @@ autoload -Uz compinit && compinit -i
 # XDG: make lazygit & friends read ~/.config
 export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
 
+# No browser on a headless Linux box: links go to the Mac's browser (open-url).
+[ -z "$DISPLAY$WAYLAND_DISPLAY" ] && command -v open-url >/dev/null && export BROWSER=open-url
+
 # Re-capture credentials that came unlinked from the shared store. A tool that
 # rewrites one by rename() replaces dotenv-persist's symlink with a real file in this
 # VM — after which the refreshed token is no longer shared and `vm rm` takes it with it.

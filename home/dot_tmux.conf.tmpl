@@ -1,6 +1,10 @@
 set -g  default-terminal "tmux-256color"
 set -sa terminal-overrides ",xterm*:Tc"   # legacy truecolor for xterm-like host TERMs
 set -as terminal-features ",*:RGB"         # TERM-agnostic truecolor (matters inside containers)
+# OSC 8 hyperlinks (ls --hyperlink, gh, delta, Claude Code) are dropped unless the outer
+# terminal is known to take them; tmux*: is the VM's tmux inside the Mac's, which also
+# needs the clipboard said out loud (xterm-kitty has it by default).
+set -as terminal-features ",xterm-kitty:hyperlinks,tmux*:hyperlinks:clipboard"
 set -g  mouse on
 # Only tmux 3.6 needs this (it is the default before and from 3.6a on): there a drag over
 # an alternate-screen app that never asked for the mouse (less, k9s) was lost instead of

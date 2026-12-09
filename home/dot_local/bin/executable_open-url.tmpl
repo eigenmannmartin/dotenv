@@ -1,0 +1,34 @@
+{{ if ne .chezmoi.os "darwin" -}}
+#!/bin/sh
+# open-url — $BROWSER on a headless Linux box (Lima VM, container). There is no
+# browser here, so:
+#   1. In a Lima VM, hand the URL to the Mac's url-opener (a launchd socket on the
+#      Mac's loopback, reached as host.lima.internal) — it opens in the Mac's browser.
+#   2. Otherwise, or if that is not listening, give it to the terminal you are
+#      looking at: an OSC 8 hyperlink (cmd+click in kitty) plus OSC 52 to the clipboard.
+# xdg-open, gh, python's webbrowser and friends all honour $BROWSER (dot_zshrc).
+[ "$#" -gt 0 ] || { echo "usage: open-url URL..." >&2; exit 2; }
+port={{ .urlOpenerPort }}
+out=/dev/tty
+( : >"$out" ) 2>/dev/null || out=/dev/stderr
+
+# bash for /dev/tcp (no nc on a minimal box); timeout so an unroutable host can't hang
+# whatever called us. Success means the Mac answered "ok", not merely that it connected.
+send_to_mac() {
+  command -v bash >/dev/null && command -v timeout >/dev/null || return 1
+  getent hosts host.lima.internal >/dev/null 2>&1 || return 1
+  timeout 3 bash -c '
+    exec 3<>"/dev/tcp/host.lima.internal/$1" || exit 1
+    printf "%s\n" "$2" >&3
+    IFS= read -r reply <&3
+    [ "$reply" = ok ]' _ "$port" "$1" 2>/dev/null
+}
+
+for url in "$@"; do
+  case "$url" in
+    http://*|https://*) send_to_mac "$url" && { echo "opened on the Mac: $url" >"$out"; continue; } ;;
+  esac
+  printf '\033]8;;%s\033\\%s\033]8;;\033\\  (cmd+click to open, copied)\n' "$url" "$url" >"$out"
+  printf '%s' "$url" | "$(dirname "$0")/osc52-copy"
+done
+{{ end -}}

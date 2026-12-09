@@ -1,0 +1,13 @@
+{{ if eq .chezmoi.os "darwin" -}}
+#!/usr/bin/env bash
+# (Re)load the url-opener LaunchAgent whenever its plist changes, so a new port takes
+# effect without a logout. bootout first: bootstrap refuses an already-loaded label.
+# plist hash: {{ include "Library/LaunchAgents/dev.dotenv.url-opener.plist.tmpl" | sha256sum }}
+set -u
+plist="$HOME/Library/LaunchAgents/dev.dotenv.url-opener.plist"
+[ -f "$plist" ] || exit 0
+launchctl bootout "gui/$(id -u)/dev.dotenv.url-opener" 2>/dev/null || true
+launchctl bootstrap "gui/$(id -u)" "$plist" \
+  && echo "==> url-opener listening on 127.0.0.1:{{ .urlOpenerPort }} (VMs open links in this Mac's browser)" \
+  || echo "WARN: could not load $plist" >&2
+{{ end -}}
