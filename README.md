@@ -126,6 +126,11 @@ until rebuilt.
 
 `git-signing status` shows the result; `git-signing auth --ssh|--https` switches push.
 
+The resulting `~/.gitconfig` names no path of the box: the agent key is set as a
+`key::` literal, our files as `~/…`. So any devcontainer that copies it (VS Code does,
+on every attach, and forwards the agent) signs with no setup of its own. A config from
+an earlier version is rewritten by `git-signing setup` or `dotenv-maint doctor --fix`.
+
 ## Dev Containers
 
 Devcontainers stay: a VM isolates, a devcontainer pins a repo's toolchain. Run them in

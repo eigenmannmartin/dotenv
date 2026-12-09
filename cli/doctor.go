@@ -708,7 +708,7 @@ func maintDoctor(fix, quietSummary bool) {
 		broken := ""
 		if key == "" || gitGet("commit.gpgsign") != "true" {
 			broken = "off"
-		} else if !strings.HasPrefix(key, "key::") && !exists(key) {
+		} else if !strings.HasPrefix(key, "key::") && !exists(expandHome(key)) {
 			broken = key + " does not exist"
 		}
 		// Only repair when the mode is not in doubt: a locked 1Password must not make
@@ -716,14 +716,17 @@ func maintDoctor(fix, quietSummary bool) {
 		switch {
 		case broken != "" && len(agentKeys()) > 0:
 			c.problem("signing", broken, self("git-signing", "setup", "--agent", "--force"))
-		case broken != "" && store != "" && !isDir(store) && (strings.Contains(store, "/vm-logins.d/") || key == localKeyPath()):
+		case broken != "" && store != "" && !isDir(store) && (strings.Contains(store, "/vm-logins.d/") || isLocalKey(key)):
 			c.warn("signing", broken+" — its key is in the login store, which is not mounted")
 		case broken != "" && strings.Contains(store, "/vm-logins.d/"):
 			c.problem("signing", broken, self("git-signing", "setup", "--local", "--force"))
 		case broken != "":
 			c.warn("signing", broken+" — unlock 1Password, connect with 'vm ssh', then: git-signing setup")
+		case unportable() != "":
+			c.problem("signing", unportable()+" is an absolute path — a devcontainer gets a copy of ~/.gitconfig and fails to sign",
+				func() bool { makePortable(); return unportable() == "" })
 		default:
-			c.ok("signing", key)
+			c.ok("signing", showKey(key))
 		}
 		switch n := len(agentKeys()); {
 		case authMode() == "https" && !ghHasToken():

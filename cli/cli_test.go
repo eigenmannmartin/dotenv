@@ -274,6 +274,43 @@ func TestPickKey(t *testing.T) {
 	}
 }
 
+// ~/.gitconfig is copied into devcontainers, under another home: what setup wrote as
+// absolute paths by earlier versions is rewritten to forms valid anywhere.
+func TestMakePortable(t *testing.T) {
+	d := t.TempDir()
+	t.Setenv("HOME", d)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	os.MkdirAll(filepath.Join(d, ".ssh"), 0o700)
+	pub := filepath.Join(d, ".ssh/signing_key.pub")
+	os.WriteFile(pub, []byte("ssh-ed25519 AAAA1 Github Key\n"), 0o644)
+	gitSet("user.signingkey", pub)
+	gitSet("gpg.ssh.allowedSignersFile", filepath.Join(d, ".ssh/allowed_signers"))
+	if u := unportable(); u != "user.signingkey, gpg.ssh.allowedSignersFile" {
+		t.Fatalf("unportable: %q", u)
+	}
+	makePortable()
+	if k := gitGet("user.signingkey"); k != "key::ssh-ed25519 AAAA1" || keyBlob(k) != "AAAA1" {
+		t.Errorf("agent key: %q", k)
+	}
+	if a := gitGet("gpg.ssh.allowedSignersFile"); a != signersConf || unportable() != "" {
+		t.Errorf("allowed signers: %q (%s)", a, unportable())
+	}
+
+	gitSet("user.signingkey", localKeyPath())
+	makePortable()
+	if k := gitGet("user.signingkey"); k != localKeyConf || !isLocalKey(k) {
+		t.Errorf("own key: %q", k)
+	}
+	// Not ours, or gone: left for doctor to report, never guessed at.
+	for _, k := range []string{"/elsewhere/id_rsa", filepath.Join(d, ".ssh/gone.pub")} {
+		gitSet("user.signingkey", k)
+		makePortable()
+		if got := gitGet("user.signingkey"); got != k {
+			t.Errorf("%s rewritten to %q", k, got)
+		}
+	}
+}
+
 func TestProxyAgentXML(t *testing.T) {
 	x := proxyAgentXML("/bin/dotenv-tools", "hsg", "9090", "", "/log")
 	for _, want := range []string{

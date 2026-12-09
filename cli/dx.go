@@ -29,7 +29,7 @@ Brings the container up on first use. Repos need a .devcontainer/ (copy dotenv's
 // if that is what it signs with, else the forwarded one — even when that has no keys
 // right now (1Password locked); a local agent would be empty for good.
 func dxAgentSock() string {
-	if gitGet("user.signingkey") == localKeyPath() {
+	if isLocalKey(gitGet("user.signingkey")) {
 		if s, err := selfOut("git-signing", "agent"); err == nil && isSocket(s) {
 			return s
 		}
@@ -67,10 +67,8 @@ func dxMain(args []string) {
 	// What devcontainer.json hands on to the container, for setup.sh: how this box
 	// reaches GitHub, which agent key it signs with, and the git-signing to do it with.
 	os.Setenv("DEVCONTAINER_GIT_AUTH", authMode())
-	if p := gitGet("user.signingkey"); strings.HasSuffix(p, ".pub") {
-		if f := strings.Fields(readFirstLine(p)); len(f) >= 2 {
-			os.Setenv("DEVCONTAINER_SIGNING_KEY", f[1])
-		}
+	if b := keyBlob(gitGet("user.signingkey")); b != "" {
+		os.Setenv("DEVCONTAINER_SIGNING_KEY", b)
 	}
 	if self, err := selfPath(); err == nil {
 		os.Setenv("DEVCONTAINER_DOTENV_TOOLS", self)

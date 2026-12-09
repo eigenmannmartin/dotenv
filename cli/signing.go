@@ -37,6 +37,89 @@ const (
 func sshDir() string       { return filepath.Join(home(), ".ssh") }
 func localKeyPath() string { return filepath.Join(sshDir(), "id_ed25519_vm") }
 
+// ~/.gitconfig is copied into devcontainers (VS Code does it on every attach) under
+// another user and home. So what we write there names no path of this box: the agent
+// key as a key:: literal, our files ~/-relative — git expands both itself.
+const (
+	localKeyConf = "~/.ssh/id_ed25519_vm"
+	signersConf  = "~/.ssh/allowed_signers"
+)
+
+// expandHome resolves a ~/ config path the way git does, for checks of our own.
+func expandHome(p string) string {
+	if strings.HasPrefix(p, "~/") {
+		return filepath.Join(home(), p[2:])
+	}
+	return p
+}
+
+// isLocalKey: user.signingkey names this box's own key (either spelling).
+func isLocalKey(v string) bool { return v != "" && expandHome(v) == localKeyPath() }
+
+// literalKey turns a public key line into the key:: form of user.signingkey.
+func literalKey(pubLine string) string {
+	f := strings.Fields(pubLine)
+	if len(f) < 2 {
+		return ""
+	}
+	return "key::" + f[0] + " " + f[1]
+}
+
+// keyBlob is the base64 blob of a user.signingkey value: from a key:: literal, or read
+// from a .pub file. "" for a private key path or anything unreadable.
+func keyBlob(v string) string {
+	if strings.HasPrefix(v, "key::") {
+		if f := strings.Fields(v[5:]); len(f) >= 2 {
+			return f[1]
+		}
+		return ""
+	}
+	if strings.HasSuffix(v, ".pub") {
+		if f := strings.Fields(readFirstLine(expandHome(v))); len(f) >= 2 {
+			return f[1]
+		}
+	}
+	return ""
+}
+
+// showKey shortens a key:: literal for display (an RSA one is ~700 characters).
+func showKey(v string) string {
+	if f := strings.Fields(strings.TrimPrefix(v, "key::")); strings.HasPrefix(v, "key::") && len(f) >= 2 {
+		return fmt.Sprintf("key::%s %.16s… (through the agent)", f[0], f[1])
+	}
+	return v
+}
+
+// unportable names the settings of ours that hold an absolute path ("" when none).
+func unportable() string {
+	var bad []string
+	if k := gitGet("user.signingkey"); filepath.IsAbs(k) {
+		bad = append(bad, "user.signingkey")
+	}
+	if filepath.IsAbs(gitGet("gpg.ssh.allowedSignersFile")) {
+		bad = append(bad, "gpg.ssh.allowedSignersFile")
+	}
+	return strings.Join(bad, ", ")
+}
+
+// makePortable rewrites what earlier versions wrote as absolute paths: a .pub becomes
+// the key:: literal, this box's key and allowed_signers their ~/ spelling. A path that
+// is not ours, or a .pub that is gone, stays (doctor reports it).
+func makePortable() {
+	k := gitGet("user.signingkey")
+	switch {
+	case isLocalKey(k) && k != localKeyConf:
+		gitSet("user.signingkey", localKeyConf)
+	case filepath.IsAbs(k) && strings.HasSuffix(k, ".pub"):
+		if lit := literalKey(readFirstLine(k)); lit != "" {
+			gitSet("user.signingkey", lit)
+		}
+	}
+	if a := gitGet("gpg.ssh.allowedSignersFile"); a != signersConf && expandHome(a) == expandHome(signersConf) {
+		gitSet("gpg.ssh.allowedSignersFile", signersConf)
+	}
+}
+
 func gitSet(args ...string) {
 	_ = exec.Command("git", append([]string{"config", "--global"}, args...)...).Run()
 }
@@ -92,7 +175,7 @@ func trustKey(pubLine string) {
 		return
 	}
 	blob := f[0] + " " + f[1]
-	signers := filepath.Join(sshDir(), "allowed_signers")
+	signers := expandHome(signersConf)
 	b, _ := os.ReadFile(signers)
 	if !strings.Contains(string(b), blob) {
 		fh, err := os.OpenFile(signers, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
@@ -101,8 +184,8 @@ func trustKey(pubLine string) {
 			fh.Close()
 		}
 	}
-	if gitGet("gpg.ssh.allowedSignersFile") == "" {
-		gitSet("gpg.ssh.allowedSignersFile", signers)
+	if a := gitGet("gpg.ssh.allowedSignersFile"); a == "" || expandHome(a) == signers {
+		gitSet("gpg.ssh.allowedSignersFile", signersConf)
 	}
 }
 
@@ -120,12 +203,12 @@ func setupAgent(pat string) {
 		}
 		die("pick one with: git-signing setup --agent <part of its name>")
 	}
-	pub := filepath.Join(sshDir(), "signing_key.pub")
-	if err := os.WriteFile(pub, []byte(key+"\n"), 0o644); err != nil {
-		die("%v", err)
-	}
 	gitSet("gpg.format", "ssh")
-	gitSet("user.signingkey", pub)
+	// The key itself, not a file holding it: signing goes to whatever agent is there,
+	// and a devcontainer that got a copy of ~/.gitconfig (and an agent) signs too.
+	gitSet("user.signingkey", literalKey(key))
+	// What earlier versions pointed user.signingkey at; nothing reads it any more.
+	_ = os.Remove(filepath.Join(sshDir(), "signing_key.pub"))
 	// An inherited op-ssh-sign setting would point git at a Mac-only program.
 	gitSet("--unset", "gpg.ssh.program")
 	trustKey(key)
@@ -183,7 +266,7 @@ func setupLocal() {
 	gitSet("gpg.format", "ssh")
 	// The PRIVATE key path, not the .pub: given a public key git's signer looks for the
 	// private half in an agent, and this mode exists precisely because there is none.
-	gitSet("user.signingkey", key)
+	gitSet("user.signingkey", localKeyConf)
 	gitSet("--unset", "gpg.ssh.program")
 	trustKey(pub)
 	if fresh {
@@ -346,7 +429,11 @@ func signingMain(args []string) {
 			die("ssh-keygen is not installed")
 		}
 		if cur := gitGet("user.signingkey"); mode == "" && !force && cur != "" {
-			fmt.Printf("==> git-signing: already set up (%s) — 'git-signing setup --force' to redo\n", cur)
+			if unportable() != "" {
+				makePortable()
+				cur = gitGet("user.signingkey")
+			}
+			fmt.Printf("==> git-signing: already set up (%s) — 'git-signing setup --force' to redo\n", showKey(cur))
 			return
 		}
 		_ = os.MkdirAll(sshDir(), 0o700)
@@ -398,7 +485,7 @@ func signingMain(args []string) {
 			return v
 		}
 		fmt.Printf("format:   %s\n", gitGet("gpg.format"))
-		fmt.Printf("key:      %s\n", or(key, "none"))
+		fmt.Printf("key:      %s\n", or(showKey(key), "none"))
 		fmt.Printf("signer:   %s\n", or(gitGet("gpg.ssh.program"), "ssh-keygen (git default)"))
 		fmt.Printf("commits:  %s\n", or(gitGet("commit.gpgsign"), "false"))
 		fmt.Printf("identity: %s <%s>\n", gitGet("user.name"), gitGet("user.email"))
@@ -411,8 +498,11 @@ func signingMain(args []string) {
 		} else {
 			fmt.Printf("auth:     ssh, %d key(s) in the agent\n", len(agentKeys()))
 		}
-		if key != "" && !strings.HasPrefix(key, "key::") && !exists(key) {
+		if key != "" && !strings.HasPrefix(key, "key::") && !exists(expandHome(key)) {
 			fmt.Printf("          (!) %s does not exist — run: git-signing setup --force\n", key)
+		}
+		if u := unportable(); u != "" {
+			fmt.Printf("          (!) %s: an absolute path, wrong in a devcontainer — run: git-signing setup\n", u)
 		}
 
 	default:
