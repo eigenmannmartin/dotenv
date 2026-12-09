@@ -282,6 +282,12 @@ func vmDoctor(args []string) {
 			gone("record", "'"+filepath.Base(p)+"' is recorded but no longer exists", func() bool { return os.Remove(p) == nil })
 		}
 	}
+	for _, p := range globOr(opScopeFile("*")) {
+		if _, ok := byName[filepath.Base(p)]; !ok {
+			p := p
+			gone("op scope", "'"+filepath.Base(p)+"' has a 1Password scope but no longer exists", func() bool { return os.Remove(p) == nil })
+		}
+	}
 
 	for _, v := range vms {
 		if len(names) > 0 && !contains(names, v.Name) {

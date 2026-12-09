@@ -481,10 +481,12 @@ func vmMain(args []string) {
 	case "proxy":
 		vmProxy(args)
 	case "op":
-		name := needName("vm op <name> [op://ref|op://prefix*…|off]")
+		name := needName("vm op <name> [op://ref|op://vault/*…|off]")
 		vmOp(name, args[1:])
 	case "op-serve":
 		opServe(needName("vm op-serve <name>"))
+	case "op-dump":
+		opDump(needName("vm op-dump <n>"))
 	default:
 		die("unknown command '%s' (try: vm --help)", cmd)
 	}
@@ -585,6 +587,11 @@ func vmNew(name string, args []string, replacing func()) {
 
 	if replacing != nil {
 		replacing()
+	} else {
+		_ = os.Remove(opScopeFile(name)) // a VM of this name deleted outside vm left it
+	}
+	if s, _ := opScope(name); len(s) > 0 && (o.agent == "off" || o.logins == "own") {
+		warn("'%s' keeps its 1Password scope though it is now isolated — vm op %s off ends it", name, name)
 	}
 	if store != "" {
 		seedGitIdentity(store)

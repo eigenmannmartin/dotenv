@@ -2,10 +2,11 @@ package main
 
 // op forwarding: a VM reads 1Password through the Mac's op (Touch ID there) and holds no
 // token. Each VM may read only what its scope on the Mac lists — no scope, no forwarding —
-// and every request is confirmed on the Mac. The VM reaches `vm op-serve <name>` through a
+// and requests are confirmed on the Mac. The VM reaches `vm op-serve <name>` through a
 // socket that its ssh connection forwards.
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,10 +16,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"strconv"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode"
 )
 
 const opGuestSock = "/tmp/dotenv-op.sock"
@@ -35,25 +39,43 @@ type opReply struct {
 	Error  string   `json:"error,omitempty"`
 }
 
-// A ref, op://vault/item[/section]/field[?attribute=…]: no quotes, backslashes or
-// control characters, so it can go into the dialog as it is.
-var opRefRe = regexp.MustCompile(`^op://[^/"\\\x00-\x1f\x7f]+(/[^/"\\\x00-\x1f\x7f]+){2,3}$`)
+// A ref is op://vault/item[/section]/field[?attribute=…]; a scope entry is a ref, or
+// op://vault[/item[/section]]/* for everything below. Printable characters only, without
+// quotes or backslashes, so the dialog shows a ref as it is: no line separators, bidi or
+// zero-width characters that make it read as another.
+var (
+	opRefRe   = regexp.MustCompile(`^op://[^/"\\]+(/[^/"\\]+){2,3}$`)
+	opScopeRe = regexp.MustCompile(`^op://[^/"\\*]+(/[^/"\\*]+){0,2}/\*$`)
+)
 
-func opScope(name string) []string {
-	b, err := os.ReadFile(opScopeFile(name))
-	if err != nil {
-		return nil
-	}
-	return lines(string(b))
+func printable(s string) bool {
+	return len(s) <= 256 && strings.IndexFunc(s, func(r rune) bool { return !unicode.IsPrint(r) }) < 0
 }
 
-// inScope: each pattern is a ref, or a prefix that ends in *.
+func validRef(ref string) bool { return printable(ref) && opRefRe.MatchString(ref) }
+
+// opScope is what <name> may read, and from which account (an account=… line).
+func opScope(name string) (scope []string, account string) {
+	b, err := os.ReadFile(opScopeFile(name))
+	if err != nil {
+		return nil, ""
+	}
+	for _, l := range lines(string(b)) {
+		if a, ok := strings.CutPrefix(l, "account="); ok {
+			account = a
+		} else {
+			scope = append(scope, l)
+		}
+	}
+	return scope, account
+}
+
 func inScope(ref string, scope []string) bool {
-	if !opRefRe.MatchString(ref) {
+	if !validRef(ref) {
 		return false
 	}
 	for _, p := range scope {
-		if p == ref || strings.HasSuffix(p, "*") && strings.HasPrefix(ref, strings.TrimSuffix(p, "*")) {
+		if p == ref || strings.HasSuffix(p, "/*") && strings.HasPrefix(ref, strings.TrimSuffix(p, "*")) {
 			return true
 		}
 	}
@@ -64,7 +86,10 @@ func inScope(ref string, scope []string) bool {
 func vmOp(name string, args []string) {
 	switch {
 	case len(args) == 0:
-		if s := opScope(name); len(s) > 0 {
+		if s, a := opScope(name); len(s) > 0 {
+			if a != "" {
+				fmt.Println("account=" + a)
+			}
 			fmt.Println(strings.Join(s, "\n"))
 		} else {
 			fmt.Printf("'%s' reads nothing through this Mac's 1Password — vm op %s 'op://Vault/*' …\n", name, name)
@@ -75,33 +100,52 @@ func vmOp(name string, args []string) {
 		fmt.Printf("==> vm: '%s' reads nothing through this Mac's 1Password\n", name)
 		return
 	}
+	st, ok := vmStatuses()[name]
+	if !ok {
+		die("no VM named '%s' (vm ls)", name)
+	}
 	for _, p := range args {
-		if !strings.HasPrefix(p, "op://") || strings.ContainsAny(p, "\"\\\n") {
-			die("'%s' is not an op:// ref, nor a prefix ending in *", p)
+		if !validRef(p) && !(printable(p) && opScopeRe.MatchString(p)) {
+			die("'%s' is neither an op:// ref nor op://vault[/item]/*", p)
 		}
 	}
 	if o := recordOpts(name); o != nil && (o.agent == "off" || o.logins == "own") {
 		warn("'%s' is isolated — anything running in it can ask for what this scope allows", name)
 	}
-	if err := writeFileAtomic(opScopeFile(name), []byte(strings.Join(args, "\n")+"\n"), 0o600); err != nil {
+	scope := strings.Join(args, "\n") + "\n"
+	from := ""
+	if a := os.Getenv("OP_ACCOUNT"); a != "" {
+		scope, from = "account="+a+"\n"+scope, " from "+a
+	}
+	if err := writeFileAtomic(opScopeFile(name), []byte(scope), 0o600); err != nil {
 		die("%v", err)
 	}
-	fmt.Printf("==> vm: '%s' may ask for %s — each request is confirmed on this Mac\n", name, strings.Join(args, " "))
-	// A VM from before the template had it: without this its sshd refuses the forward
-	// while a socket from a dropped connection is still there.
-	if vmStatuses()[name] == "Running" {
+	fmt.Printf("==> vm: '%s' may ask for %s%s — confirmed on this Mac\n", name, strings.Join(args, " "), from)
+	if st == "Running" {
+		// The ssh connection to the VM may predate the scope, or its socket in the VM may
+		// be gone: drop the forward, and this command's own connection sets it up again.
+		_ = quiet("ssh", sshArgs(name, "-O", "cancel", "lima-"+name)...)
+		// A VM from before the template had it: without this its sshd refuses the forward
+		// while a socket from a dropped connection is still there.
 		_ = guestRun(name, `f=/etc/ssh/sshd_config.d/dotenv.conf; [ -e $f ] || { echo 'StreamLocalBindUnlink yes' | sudo tee $f >/dev/null && sudo systemctl reload ssh; }`)
 	}
-	fmt.Printf("    in the VM: secrets get NAME | secrets read op://… | direnv use_op (from the next 'vm ssh %s')\n", name)
+	fmt.Println("    in the VM: secrets get NAME | secrets read op://… | direnv use_op")
 }
 
 // opEnsure starts the helper for <name> when it has a scope and the helper is not up.
 func opEnsure(name string) bool {
-	if len(opScope(name)) == 0 || len(opHostSock(name)) > 86 {
+	sock := opHostSock(name)
+	if s, _ := opScope(name); len(s) == 0 || len(sock) > 86 {
 		return false
 	}
-	if c, err := net.Dial("unix", opHostSock(name)); err == nil {
-		c.Close()
+	up := func() bool {
+		c, err := net.Dial("unix", sock)
+		if err == nil {
+			c.Close()
+		}
+		return err == nil
+	}
+	if up() {
 		return true
 	}
 	self, err := selfPath()
@@ -114,16 +158,30 @@ func opEnsure(name string) bool {
 		return false
 	}
 	_ = c.Process.Release()
-	for i := 0; i < 20 && !isSocket(opHostSock(name)); i++ {
+	for i := 0; i < 20 && !up(); i++ {
 		time.Sleep(50 * time.Millisecond)
 	}
 	return true
 }
 
-// opServe answers one VM until its scope is removed (vm op <name> off, vm rm).
+// opHelper is `vm op-serve <name>`: it answers one VM until that VM's scope is removed.
+type opHelper struct {
+	name    string
+	turn    chan struct{}        // one request, and so one dialog, at a time
+	waiting atomic.Int32         // requests queued for their turn
+	granted map[string]time.Time // "Allow these for 10 minutes": ref → until
+	under   string               // the scope those grants were given under
+}
+
 func opServe(name string) {
 	sock := opHostSock(name)
 	_ = os.MkdirAll(filepath.Dir(sock), 0o700)
+	// One helper per VM: another started at the same moment leaves it to this one.
+	lock, err := os.OpenFile(sock+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil || syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+		return
+	}
+	defer lock.Close()
 	_ = os.Remove(sock)
 	l, err := net.Listen("unix", sock)
 	if err != nil {
@@ -132,14 +190,13 @@ func opServe(name string) {
 	_ = os.Chmod(sock, 0o600)
 	go func() {
 		for range time.Tick(time.Minute) {
-			if !exists(opScopeFile(name)) {
+			if s, _ := opScope(name); len(s) == 0 {
 				_ = os.Remove(sock)
 				os.Exit(0)
 			}
 		}
 	}()
-	var mu sync.Mutex
-	var until time.Time // "Allow for 10 minutes"
+	h := &opHelper{name: name, turn: make(chan struct{}, 1), granted: map[string]time.Time{}}
 	for {
 		c, err := l.Accept()
 		if err != nil {
@@ -147,83 +204,191 @@ func opServe(name string) {
 		}
 		go func(c net.Conn) {
 			defer c.Close()
-			_ = c.SetDeadline(time.Now().Add(3 * time.Minute))
+			_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
 			var req opRequest
-			var rep opReply
-			if err := json.NewDecoder(io.LimitReader(c, 64<<10)).Decode(&req); err != nil {
-				rep.Error = "bad request"
-			} else {
-				mu.Lock() // one dialog at a time
-				rep = opAnswer(name, req.Refs, &until)
-				mu.Unlock()
+			rep := opReply{Error: "bad request"}
+			if json.NewDecoder(io.LimitReader(c, 64<<10)).Decode(&req) == nil {
+				rep = h.serve(req.Refs, func() bool { return !hungUp(c) })
 			}
+			_ = c.SetWriteDeadline(time.Now().Add(10 * time.Second))
 			_ = json.NewEncoder(c).Encode(rep)
 		}(c)
 	}
 }
 
-func opAnswer(name string, refs []string, until *time.Time) opReply {
-	if len(refs) == 0 || len(refs) > 64 {
-		return opReply{Error: "ask for 1 to 64 refs"}
+// hungUp: the requester went away (it sends nothing after its request).
+func hungUp(c net.Conn) bool {
+	_ = c.SetReadDeadline(time.Now().Add(time.Millisecond))
+	n, err := c.Read(make([]byte, 1))
+	var ne net.Error
+	return n == 0 && !(errors.As(err, &ne) && ne.Timeout())
+}
+
+func (h *opHelper) serve(refs []string, there func() bool) opReply {
+	if h.waiting.Add(1) > 4 {
+		h.waiting.Add(-1)
+		return opReply{Error: "too many requests waiting on the Mac"}
 	}
-	scope := opScope(name)
+	select {
+	case h.turn <- struct{}{}:
+		h.waiting.Add(-1)
+		defer func() { <-h.turn }()
+	case <-time.After(2 * time.Minute):
+		h.waiting.Add(-1)
+		return opReply{Error: "the Mac is still busy with an earlier request"}
+	}
+	if !there() {
+		return opReply{}
+	}
+	return h.answer(refs, there)
+}
+
+func (h *opHelper) answer(refs []string, there func() bool) opReply {
+	scope, account := opScope(h.name)
+	switch {
+	case len(scope) == 0:
+		return opReply{Error: fmt.Sprintf("'%s' has no 1Password scope on the Mac (vm op %s …)", h.name, h.name)}
+	case len(refs) == 0: // secrets check
+		return opReply{}
+	case len(refs) > 64:
+		return opReply{Error: "ask for at most 64 refs at once"}
+	}
 	for _, r := range refs {
 		if !inScope(r, scope) {
-			return opReply{Error: fmt.Sprintf("%s is outside the scope of '%s' (on the Mac: vm op %s)", r, name, name)}
+			return opReply{Error: fmt.Sprintf("%s is outside the scope of '%s' (on the Mac: vm op %s)", r, h.name, h.name)}
 		}
 	}
 	if !have("op") {
 		return opReply{Error: "no 1Password CLI on the Mac (brew install --cask 1password-cli)"}
 	}
-	if time.Now().After(*until) {
-		ok, ttl := opApprove(name, refs)
-		if !ok {
-			return opReply{Error: "denied on the Mac"}
-		}
-		*until = time.Now().Add(ttl)
+	// A grant holds for the refs it was given for, under the scope it was given under.
+	if under := account + "\n" + strings.Join(scope, "\n"); under != h.under {
+		h.granted, h.under = map[string]time.Time{}, under
 	}
-	vals := make([]string, len(refs))
-	for i, r := range refs {
-		b, err := exec.Command("op", "read", "--no-newline", r).Output()
-		if err != nil {
-			return opReply{Error: "op read " + r + " failed on the Mac"}
+	now := time.Now().Round(0) // the wall clock: time asleep counts
+	for _, r := range refs {
+		if !now.Before(h.granted[r]) {
+			ok, ttl := opApprove(h.name, account, refs)
+			if !ok {
+				return opReply{Error: "denied on the Mac"}
+			}
+			for _, r := range refs {
+				h.granted[r] = now.Add(ttl)
+			}
+			break
 		}
-		vals[i] = string(b)
 	}
-	return opReply{Values: vals}
+	if !there() {
+		return opReply{}
+	}
+	return opReadAll(account, refs)
 }
 
 // opApprove asks on the Mac; Deny is the default, and no answer in a minute is a no.
-func opApprove(name string, refs []string) (bool, time.Duration) {
+func opApprove(name, account string, refs []string) (bool, time.Duration) {
 	q := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace
-	script := `display dialog "VM '` + q(name) + `' asks for:\n\n` + q(strings.Join(refs, "\n")) +
-		`" with title "1Password for a VM" buttons {"Deny", "Allow for 10 minutes", "Allow once"}` +
+	from := ""
+	if account != "" {
+		from = " from " + account
+	}
+	script := `display dialog "VM '` + q(name) + `' asks for` + q(from) + `:\n\n` + strings.Join(refs, "\n") +
+		`" with title "1Password for a VM" buttons {"Deny", "Allow these for 10 minutes", "Allow once"}` +
 		` default button "Deny" cancel button "Deny" giving up after 60 with icon caution`
-	b, err := exec.Command("osascript", "-e", script).Output()
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	b, err := exec.CommandContext(ctx, "osascript", "-e", script).Output()
 	switch s := string(b); {
 	case err != nil || strings.Contains(s, "gave up:true"):
 		return false, 0
 	case strings.Contains(s, "button returned:Allow once"):
 		return true, 0
-	case strings.Contains(s, "button returned:Allow for 10 minutes"):
+	case strings.Contains(s, "button returned:Allow these for 10 minutes"):
 		return true, 10 * time.Minute
 	}
 	return false, 0
 }
 
+// opReadAll reads every ref with one op call, so at most one Touch ID prompt: op run puts
+// them in the environment of `vm op-dump`, which prints them back.
+func opReadAll(account string, refs []string) opReply {
+	self, err := selfPath()
+	if err != nil {
+		return opReply{Error: err.Error()}
+	}
+	f, err := os.CreateTemp(stateDir(), "op-refs-")
+	if err != nil {
+		return opReply{Error: err.Error()}
+	}
+	defer os.Remove(f.Name())
+	for i, r := range refs {
+		fmt.Fprintf(f, "DOTENV_OP_%d=%s\n", i, r)
+	}
+	f.Close()
+	a := []string{"run", "--no-masking", "--env-file=" + f.Name()}
+	if account != "" {
+		a = append(a, "--account", account)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "op", append(a, "--", self, "vm", "op-dump", strconv.Itoa(len(refs)))...)
+	for _, e := range os.Environ() {
+		if !strings.HasPrefix(e, "OP_ACCOUNT=") {
+			cmd.Env = append(cmd.Env, e)
+		}
+	}
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	b, err := cmd.Output()
+	var vals []string
+	if err != nil || json.Unmarshal(b, &vals) != nil || len(vals) != len(refs) {
+		msg := "op on the Mac failed"
+		if l := strings.TrimSpace(strings.SplitN(stderr.String(), "\n", 2)[0]); l != "" {
+			msg += ": " + l
+		}
+		return opReply{Error: msg}
+	}
+	return opReply{Values: vals}
+}
+
+// opDump runs under op run (opReadAll).
+func opDump(n string) {
+	k, _ := strconv.Atoi(n)
+	vals := make([]string, k)
+	for i := range vals {
+		vals[i] = os.Getenv(fmt.Sprintf("DOTENV_OP_%d", i))
+	}
+	_ = json.NewEncoder(os.Stdout).Encode(vals)
+}
+
+// opSockMine: in a VM, the socket its ssh connection made for this user. One that another
+// user put at that path (/tmp is shared) is not to be trusted.
+func opSockMine() bool {
+	fi, err := os.Lstat(opGuestSock)
+	if runtime.GOOS != "linux" || err != nil || fi.Mode()&os.ModeSocket == 0 {
+		return false
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); !ok || int(st.Uid) != os.Getuid() {
+		warn("%s belongs to another user — not using it", opGuestSock)
+		return false
+	}
+	return true
+}
+
 // opForwarded reads refs through the Mac, in a VM whose ssh connection forwards the helper.
+// No refs: only check that the Mac answers.
 func opForwarded(refs ...string) ([]string, error) {
 	c, err := net.DialTimeout("unix", opGuestSock, 2*time.Second)
 	if err != nil {
-		return nil, errors.New("the Mac's 1Password is not forwarded here — on the Mac: vm op <name> …, then vm ssh <name>")
+		return nil, errors.New("the Mac's 1Password is not forwarded here — on the Mac: vm op <name> …")
 	}
 	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(6 * time.Minute))
 	if err := json.NewEncoder(c).Encode(opRequest{Refs: refs}); err != nil {
 		return nil, err
 	}
 	var r opReply
 	if err := json.NewDecoder(c).Decode(&r); err != nil {
-		return nil, errors.New("no answer from the Mac's helper — any vm command for this VM on the Mac restarts it (vm ssh <name>)")
+		return nil, errors.New("no answer from the Mac — on the Mac, vm op <name> shows the scope and forwards it again")
 	}
 	if r.Error != "" {
 		return nil, errors.New(r.Error)

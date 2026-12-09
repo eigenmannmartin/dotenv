@@ -543,30 +543,63 @@ func TestInScope(t *testing.T) {
 func TestOpAnswer(t *testing.T) {
 	d, bin := t.TempDir(), t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", d)
+	t.Setenv("XDG_STATE_HOME", d)
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	os.MkdirAll(filepath.Join(d, "dotenv", "op-scope"), 0o700)
-	os.WriteFile(opScopeFile("box"), []byte("op://Dev/*\n"), 0o600)
-	os.WriteFile(filepath.Join(bin, "op"), []byte("#!/bin/sh\nprintf 'v:%s' \"$3\"\n"), 0o755)
+	scope := func(s string) { os.WriteFile(opScopeFile("box"), []byte(s), 0o600) }
+	scope("op://Dev/*\n")
+	// op run --no-masking --env-file=F [--account A] -- …: prints what op-dump would.
+	os.WriteFile(filepath.Join(bin, "op"), []byte("#!/bin/sh\necho \"$*\" >>"+d+"/ops\nf=${3#--env-file=}\n"+
+		"printf '['; s=; while IFS='=' read -r k v; do printf '%s\"v:%s\"' \"$s\" \"$v\"; s=,; done <\"$f\"; echo ']'\n"), 0o755)
 	answer := func(s string) {
 		os.WriteFile(filepath.Join(bin, "osascript"), []byte("#!/bin/sh\necho x >>"+d+"/asked\n"+s+"\n"), 0o755)
 	}
-	asked := func() int { b, _ := os.ReadFile(filepath.Join(d, "asked")); return strings.Count(string(b), "x") }
-	var until time.Time
+	count := func(f string) int { b, _ := os.ReadFile(filepath.Join(d, f)); return strings.Count(string(b), "\n") }
+	h := &opHelper{name: "box", turn: make(chan struct{}, 1), granted: map[string]time.Time{}}
+	there := func() bool { return true }
 	answer("exit 1")
-	if r := opAnswer("box", []string{"op://Dev/a/b"}, &until); r.Error != "denied on the Mac" {
+	if r := h.answer([]string{"op://Dev/a/b"}, there); r.Error != "denied on the Mac" {
 		t.Errorf("deny: %+v", r)
 	}
-	if r := opAnswer("box", []string{"op://Dev/a/b", "op://Prod/a/b"}, &until); !strings.Contains(r.Error, "outside the scope") || asked() != 1 {
-		t.Errorf("out of scope must not ask: %+v, asked %d", r, asked())
+	for _, refs := range [][]string{{"op://Dev/a/b", "op://Prod/a/b"}, {"op://Dev/a/b\u2028op://Dev/x/y"}, {"op://Dev/\u202ea/b"}} {
+		if r := h.answer(refs, there); !strings.Contains(r.Error, "outside the scope") || count("asked") != 1 {
+			t.Errorf("%q must be refused without asking: %+v, asked %d", refs, r, count("asked"))
+		}
 	}
 	answer(`echo "button returned:Allow once, gave up:false"`)
-	if r := opAnswer("box", []string{"op://Dev/a/b", "op://Dev/c/d"}, &until); len(r.Values) != 2 || r.Values[1] != "v:op://Dev/c/d" || asked() != 2 {
-		t.Errorf("allow once: %+v, asked %d", r, asked())
+	if r := h.answer([]string{"op://Dev/a/b", "op://Dev/c/d"}, there); len(r.Values) != 2 || r.Values[1] != "v:op://Dev/c/d" || count("asked") != 2 || count("ops") != 1 {
+		t.Errorf("allow once, one op call: %+v, asked %d, op %d", r, count("asked"), count("ops"))
 	}
-	answer(`echo "button returned:Allow for 10 minutes, gave up:false"`)
-	opAnswer("box", []string{"op://Dev/a/b"}, &until)
-	if r := opAnswer("box", []string{"op://Dev/e/f"}, &until); r.Error != "" || asked() != 3 {
-		t.Errorf("10 minutes: %+v, asked %d", r, asked())
+	answer(`echo "button returned:Allow these for 10 minutes, gave up:false"`)
+	h.answer([]string{"op://Dev/a/b"}, there)
+	if r := h.answer([]string{"op://Dev/a/b"}, there); r.Error != "" || count("asked") != 3 {
+		t.Errorf("granted ref: %+v, asked %d", r, count("asked"))
+	}
+	if h.answer([]string{"op://Dev/e/f"}, there); count("asked") != 4 {
+		t.Errorf("a grant covers only its refs: asked %d", count("asked"))
+	}
+	scope("account=work\nop://Dev/*\n")
+	if h.answer([]string{"op://Dev/a/b"}, there); count("asked") != 5 {
+		t.Errorf("a grant ends with its scope: asked %d", count("asked"))
+	}
+	if b, _ := os.ReadFile(filepath.Join(d, "ops")); !strings.Contains(string(b), "--account work") {
+		t.Errorf("account not passed: %s", b)
+	}
+	n := count("ops")
+	if r := h.answer([]string{"op://Dev/g/h"}, func() bool { return false }); r.Error != "" || len(r.Values) != 0 || count("ops") != n {
+		t.Errorf("gone requester: %+v", r)
+	}
+	if r := h.answer(nil, there); r.Error != "" {
+		t.Errorf("ping: %+v", r)
+	}
+	scope("")
+	if r := h.answer(nil, there); !strings.Contains(r.Error, "no 1Password scope") {
+		t.Errorf("ping without scope: %+v", r)
+	}
+	for p, want := range map[string]bool{"op://Dev/*": true, "op://Dev/item/*": true, "op://Dev*": false, "op://*": false, "op://Dev/*/x": false} {
+		if got := opScopeRe.MatchString(p); got != want {
+			t.Errorf("scope entry %q: %v", p, got)
+		}
 	}
 }
 

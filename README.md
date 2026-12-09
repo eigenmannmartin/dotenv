@@ -143,12 +143,16 @@ secrets token                     # paste this box's service-account token (hidd
 `secrets.env` holds `NAME=op://vault/item/field` lines, no values. In a VM, op is one of:
 
 - **The Mac's 1Password, scoped and confirmed.** On the Mac, `vm op work 'op://Dev/*'
-  'op://Private/GitHub/token'` lets `work` ask for exactly that; anything else is refused
-  on the Mac before op runs. Each request shows a dialog on the Mac naming the VM and the
-  refs (Deny / Allow once / Allow for 10 minutes), and 1Password's own Touch ID prompt
-  comes on top. No token or session enters the VM; it reaches the Mac over its `vm ssh`
-  connection, so only while one is up. `vm op work` shows the scope, `vm op work off`
-  ends it. A VM has no scope until you give it one.
+  'op://Private/GitHub/token'` lets `work` ask for exactly that (`/*` covers everything
+  below it); anything else is refused on the Mac before op runs. A request shows a dialog
+  on the Mac naming the VM and the refs: Deny, Allow once, or Allow these for 10 minutes
+  (those refs only, and only until the scope changes); 1Password's own Touch ID prompt
+  comes on top. `use_op` and `secrets run` ask once for all their refs (`secrets run`
+  does not mask values in its output here). No token or session enters the VM: it
+  reaches the Mac through the ssh connection that `vm` keeps open to it. The account is
+  the one `OP_ACCOUNT` names when you run `vm op`, else op's default. `vm op work` shows
+  the scope, `vm op work off` ends it, and setting it again also restores a lost forward.
+  A VM has no scope until you give it one, and `vm rm` removes it.
 - **A service-account token** in `~/.config/dotenv/op-service-account-token`, for a VM that
   runs without you at the Mac: `vm new … --op-token op://…` fills it (only the reference
   is recorded). Limit the service account to a vault of its own.

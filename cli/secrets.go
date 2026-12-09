@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 )
 
@@ -129,9 +130,12 @@ var forwarded bool
 
 // needOp makes sure op exists and finds the service-account token for it.
 func needOp() {
-	if os.Getenv("OP_SERVICE_ACCOUNT_TOKEN") == "" && !exists(opTokenFile()) && isSocket(opGuestSock) {
+	if os.Getenv("OP_SERVICE_ACCOUNT_TOKEN") == "" && !exists(opTokenFile()) && opSockMine() {
 		forwarded = true
 		return
+	}
+	if !have("op") && runtime.GOOS == "linux" && os.Getenv("OP_SERVICE_ACCOUNT_TOKEN") == "" && !exists(opTokenFile()) {
+		die("no 1Password here — on the Mac, vm op <name> 'op://Vault/*' forwards its 1Password; or 'secrets token' for a service account")
 	}
 	if !have("op") {
 		// On stderr: the first call may be a $(secrets read …) whose stdout is the value.
@@ -305,16 +309,18 @@ func secretsMain(args []string) {
 
 	case "check":
 		needOp()
-		if forwarded {
+		switch {
+		case forwarded:
 			fmt.Println("auth:  the Mac's 1Password, forwarded ('vm op' on the Mac sets what this VM may read)")
-			return
-		}
-		if len(opEnv) > 0 || os.Getenv("OP_SERVICE_ACCOUNT_TOKEN") != "" {
+			if _, err := opForwarded(); err != nil {
+				die("%v", err)
+			}
+		case len(opEnv) > 0 || os.Getenv("OP_SERVICE_ACCOUNT_TOKEN") != "":
 			fmt.Println("auth:  service account token")
-		} else {
+		default:
 			fmt.Printf("auth:  user account (op will prompt; 'secrets token' avoids that)\n")
 		}
-		if runEnv(opEnv, "op", "whoami") != nil {
+		if !forwarded && runEnv(opEnv, "op", "whoami") != nil {
 			die("op is not authenticated")
 		}
 		if b, err := os.ReadFile(refsFile()); err == nil {
@@ -371,9 +377,25 @@ func secretsMain(args []string) {
 	case "export":
 		// For `eval "$(secrets export)"`. Values land in your interactive environment
 		// and get inherited by everything you start from it — prefer `secrets run`.
+		// With NAME=op://… pairs (direnv's use_op): those, read in one go.
+		var refs []secretRef
+		for _, p := range args[1:] {
+			n, r, _ := strings.Cut(p, "=")
+			switch {
+			case n == "OP_ACCOUNT":
+				os.Setenv(n, r)
+				fmt.Printf("export OP_ACCOUNT='%s'\n", strings.ReplaceAll(r, "'", `'\''`))
+			case refLine.MatchString(p):
+				refs = append(refs, secretRef{name: n, ref: r})
+			default:
+				die("'%s' is not NAME=op://…", p)
+			}
+		}
 		needOp()
-		warn("values will stay in this shell's environment; prefer 'secrets run'")
-		refs := needRefs()
+		if len(args) == 1 {
+			warn("values will stay in this shell's environment; prefer 'secrets run'")
+			refs = needRefs()
+		}
 		r := make([]string, len(refs))
 		for i, x := range refs {
 			r[i] = x.ref
