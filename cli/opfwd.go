@@ -32,6 +32,8 @@ func opHostSock(name string) string  { return filepath.Join(stateDir(), "op-"+na
 
 type opRequest struct {
 	Refs []string `json:"refs"`
+	For  string   `json:"for,omitempty"` // what asks in the VM, and where: shown in the dialog
+	Dir  string   `json:"dir,omitempty"`
 }
 
 type opReply struct {
@@ -208,7 +210,7 @@ func opServe(name string) {
 			var req opRequest
 			rep := opReply{Error: "bad request"}
 			if json.NewDecoder(io.LimitReader(c, 64<<10)).Decode(&req) == nil {
-				rep = h.serve(req.Refs, func() bool { return !hungUp(c) })
+				rep = h.serve(req, func() bool { return !hungUp(c) })
 			}
 			_ = c.SetWriteDeadline(time.Now().Add(10 * time.Second))
 			_ = json.NewEncoder(c).Encode(rep)
@@ -224,7 +226,7 @@ func hungUp(c net.Conn) bool {
 	return n == 0 && !(errors.As(err, &ne) && ne.Timeout())
 }
 
-func (h *opHelper) serve(refs []string, there func() bool) opReply {
+func (h *opHelper) serve(req opRequest, there func() bool) opReply {
 	if h.waiting.Add(1) > 4 {
 		h.waiting.Add(-1)
 		return opReply{Error: "too many requests waiting on the Mac"}
@@ -240,10 +242,11 @@ func (h *opHelper) serve(refs []string, there func() bool) opReply {
 	if !there() {
 		return opReply{}
 	}
-	return h.answer(refs, there)
+	return h.answer(req, there)
 }
 
-func (h *opHelper) answer(refs []string, there func() bool) opReply {
+func (h *opHelper) answer(req opRequest, there func() bool) opReply {
+	refs := req.Refs
 	scope, account := opScope(h.name)
 	switch {
 	case len(scope) == 0:
@@ -268,7 +271,7 @@ func (h *opHelper) answer(refs []string, there func() bool) opReply {
 	now := time.Now().Round(0) // the wall clock: time asleep counts
 	for _, r := range refs {
 		if !now.Before(h.granted[r]) {
-			ok, ttl := opApprove(h.name, account, refs)
+			ok, ttl := opApprove(h.name, account, req)
 			if !ok {
 				return opReply{Error: "denied on the Mac"}
 			}
@@ -285,24 +288,70 @@ func (h *opHelper) answer(refs []string, there func() bool) opReply {
 }
 
 // opApprove asks on the Mac; Deny is the default, and no answer in a minute is a no.
-func opApprove(name, account string, refs []string) (bool, time.Duration) {
-	q := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace
-	from := ""
-	if account != "" {
-		from = " from " + account
+// The dialog: an alert that takes the keyboard — Return allows once, ⌘Return for 10
+// minutes, Esc denies, Tab moves between the buttons (with Keyboard navigation on).
+const opAlertJS = `ObjC.import('AppKit')
+function run(argv) {
+	const app = $.NSApplication.sharedApplication
+	app.setActivationPolicy(1)
+	const a = $.NSAlert.alloc.init
+	a.messageText = argv[0]
+	a.informativeText = argv[1]
+	const key = $.NSImage.imageWithSystemSymbolNameAccessibilityDescription('key.fill', 'op')
+	if (!key.isNil()) a.icon = key
+	a.addButtonWithTitle('Allow once')
+	const ten = a.addButtonWithTitle('Allow for 10 minutes')
+	ten.keyEquivalent = '\r'
+	ten.keyEquivalentModifierMask = 1 << 20
+	a.addButtonWithTitle('Deny').keyEquivalent = '\x1b'
+	a.window.level = 3
+	app.activateIgnoringOtherApps(true)
+	return ['Allow once', 'Allow for 10 minutes', 'Deny'][a.runModal - 1000]
+}`
+
+// Where the alert cannot run (an older macOS), the plain dialog with the same choices.
+const opDialogAS = `on run argv
+	activate
+	display dialog (item 2 of argv) with title (item 1 of argv) buttons {"Deny", "Allow for 10 minutes", "Allow once"} default button "Allow once" cancel button "Deny" giving up after 80
+end run`
+
+func opApprove(name, account string, req opRequest) (bool, time.Duration) {
+	shown := func(s string) string { // the VM's own words: one printable line
+		if r := []rune(s); len(r) > 160 {
+			s = string(r[:160]) + "…"
+		}
+		if !printable(s) {
+			return "(unprintable)"
+		}
+		return s
 	}
-	script := `display dialog "VM '` + q(name) + `' asks for` + q(from) + `:\n\n` + strings.Join(refs, "\n") +
-		`" with title "1Password for a VM" buttons {"Deny", "Allow these for 10 minutes", "Allow once"}` +
-		` default button "Deny" cancel button "Deny" giving up after 60 with icon caution`
+	what := "a secret"
+	if len(req.Refs) > 1 {
+		what = fmt.Sprintf("%d secrets", len(req.Refs))
+	}
+	title := fmt.Sprintf("op · %s wants %s", name, what)
+	info := ""
+	if req.For != "" {
+		info += "via " + shown(req.For) + "\n"
+	}
+	if req.Dir != "" {
+		info += "in " + shown(req.Dir) + "\n"
+	}
+	info += "\n" + strings.Join(req.Refs, "\n")
+	if account != "" {
+		info += "\n\nfrom " + account
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	b, err := exec.CommandContext(ctx, "osascript", "-e", script).Output()
+	b, err := exec.CommandContext(ctx, "osascript", "-l", "JavaScript", "-e", opAlertJS, title, info).Output()
+	if err != nil && ctx.Err() == nil {
+		b, _ = exec.CommandContext(ctx, "osascript", "-e", opDialogAS, title, info).Output()
+	}
 	switch s := string(b); {
-	case err != nil || strings.Contains(s, "gave up:true"):
-		return false, 0
-	case strings.Contains(s, "button returned:Allow once"):
+	case ctx.Err() != nil:
+	case strings.Contains(s, "Allow once"):
 		return true, 0
-	case strings.Contains(s, "button returned:Allow these for 10 minutes"):
+	case strings.Contains(s, "Allow for 10 minutes"):
 		return true, 10 * time.Minute
 	}
 	return false, 0
@@ -360,6 +409,9 @@ func opDump(n string) {
 	_ = json.NewEncoder(os.Stdout).Encode(vals)
 }
 
+// opFor is the command that asks, for the Mac's dialog.
+var opFor string
+
 // opSockMine: in a VM, the socket its ssh connection made for this user. One that another
 // user put at that path (/tmp is shared) is not to be trusted.
 func opSockMine() bool {
@@ -377,13 +429,18 @@ func opSockMine() bool {
 // opForwarded reads refs through the Mac, in a VM whose ssh connection forwards the helper.
 // No refs: only check that the Mac answers.
 func opForwarded(refs ...string) ([]string, error) {
+	what := os.Getenv("DOTENV_OP_FOR") // use_op: the .envrc
+	if what == "" {
+		what = opFor
+	}
+	dir, _ := os.Getwd()
 	c, err := net.DialTimeout("unix", opGuestSock, 2*time.Second)
 	if err != nil {
 		return nil, errors.New("the Mac's 1Password is not forwarded here — on the Mac: vm op <name> …")
 	}
 	defer c.Close()
 	_ = c.SetDeadline(time.Now().Add(6 * time.Minute))
-	if err := json.NewEncoder(c).Encode(opRequest{Refs: refs}); err != nil {
+	if err := json.NewEncoder(c).Encode(opRequest{Refs: refs, For: what, Dir: tilde(dir)}); err != nil {
 		return nil, err
 	}
 	var r opReply

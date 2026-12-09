@@ -8,7 +8,7 @@ use_op() {
     return 0
   fi
   local out
-  if out="$(secrets export "$@")"; then
+  if out="$(DOTENV_OP_FOR=".envrc (direnv use_op)" secrets export "$@")"; then
     eval "$out"
   else
     log_error "could not read the 1Password refs ($*) — secrets check"

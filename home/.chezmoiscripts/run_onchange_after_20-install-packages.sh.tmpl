@@ -97,6 +97,8 @@ if have brew; then
   brew bundle --no-upgrade --file "{{ .chezmoi.sourceDir | dir }}/Brewfile" || echo "WARN: brew bundle had failures"
   # --no-upgrade keeps an installed Lima, and the Lima template needs a recent one.
   brew upgrade lima 2>/dev/null || true
+  # Keyboard navigation: Tab moves between the buttons of dialogs (vm op's too), Space presses.
+  [ "$(defaults read -g AppleKeyboardUIMode 2>/dev/null)" = 2 ] || defaults write -g AppleKeyboardUIMode -int 2
 
   # Prune broken zsh completion symlinks (Docker cask rename orphaned _docker links) so compinit doesn't error; -L follows links so only dead ones match.
   _bsf="$(brew --prefix 2>/dev/null)/share/zsh/site-functions"

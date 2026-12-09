@@ -40,6 +40,7 @@ func realOp() string {
 var injectRef = regexp.MustCompile(`\{\{\s*(op://[^}]+?)\s*\}\}`)
 
 func opMain(args []string) {
+	opFor = strings.TrimSpace("op " + strings.Join(args, " "))
 	if os.Getenv("OP_SERVICE_ACCOUNT_TOKEN") != "" || exists(opTokenFile()) || !opSockMine() {
 		needOp() // installs op when missing, and dies when there is nothing to sign in with
 		execReplace(opEnv, realOp(), args...)

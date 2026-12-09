@@ -280,6 +280,7 @@ func readToken() string {
 }
 
 func secretsMain(args []string) {
+	opFor = strings.TrimSpace("secrets " + strings.Join(args, " "))
 	if isHelp(args) {
 		fmt.Print(secretsUsage)
 		return

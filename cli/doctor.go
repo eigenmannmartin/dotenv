@@ -185,7 +185,7 @@ func launchAgent(label string) string {
 }
 
 func tilde(p string) string {
-	if h := home(); strings.HasPrefix(p, h+"/") {
+	if h := home(); p == h || strings.HasPrefix(p, h+"/") {
 		return "~" + p[len(h):]
 	}
 	return p

@@ -553,48 +553,62 @@ func TestOpAnswer(t *testing.T) {
 	os.WriteFile(filepath.Join(bin, "op"), []byte("#!/bin/sh\necho \"$*\" >>"+d+"/ops\nf=${3#--env-file=}\n"+
 		"printf '['; s=; while IFS='=' read -r k v; do printf '%s\"v:%s\"' \"$s\" \"$v\"; s=,; done <\"$f\"; echo ']'\n"), 0o755)
 	answer := func(s string) {
-		os.WriteFile(filepath.Join(bin, "osascript"), []byte("#!/bin/sh\necho x >>"+d+"/asked\n"+s+"\n"), 0o755)
+		os.WriteFile(filepath.Join(bin, "osascript"), []byte("#!/bin/sh\necho x >>"+d+"/asked\nprintf '%s\\n' \"$@\" >"+d+"/shown\n"+s+"\n"), 0o755)
 	}
 	count := func(f string) int { b, _ := os.ReadFile(filepath.Join(d, f)); return strings.Count(string(b), "\n") }
 	h := &opHelper{name: "box", turn: make(chan struct{}, 1), granted: map[string]time.Time{}}
 	there := func() bool { return true }
-	answer("exit 1")
-	if r := h.answer([]string{"op://Dev/a/b"}, there); r.Error != "denied on the Mac" {
+	answer("echo Deny")
+	if r := h.answer(opRequest{Refs: []string{"op://Dev/a/b"}, For: "secrets get X", Dir: "~/app"}, there); r.Error != "denied on the Mac" {
 		t.Errorf("deny: %+v", r)
 	}
 	for _, refs := range [][]string{{"op://Dev/a/b", "op://Prod/a/b"}, {"op://Dev/a/b\u2028op://Dev/x/y"}, {"op://Dev/\u202ea/b"}} {
-		if r := h.answer(refs, there); !strings.Contains(r.Error, "outside the scope") || count("asked") != 1 {
+		if r := h.answer(opRequest{Refs: refs, For: "secrets get X", Dir: "~/app"}, there); !strings.Contains(r.Error, "outside the scope") || count("asked") != 1 {
 			t.Errorf("%q must be refused without asking: %+v, asked %d", refs, r, count("asked"))
 		}
 	}
-	answer(`echo "button returned:Allow once, gave up:false"`)
-	if r := h.answer([]string{"op://Dev/a/b", "op://Dev/c/d"}, there); len(r.Values) != 2 || r.Values[1] != "v:op://Dev/c/d" || count("asked") != 2 || count("ops") != 1 {
+	answer(`echo "Allow once"`)
+	if r := h.answer(opRequest{Refs: []string{"op://Dev/a/b", "op://Dev/c/d"}, For: "secrets get X", Dir: "~/app"}, there); len(r.Values) != 2 || r.Values[1] != "v:op://Dev/c/d" || count("asked") != 2 || count("ops") != 1 {
 		t.Errorf("allow once, one op call: %+v, asked %d, op %d", r, count("asked"), count("ops"))
 	}
-	answer(`echo "button returned:Allow these for 10 minutes, gave up:false"`)
-	h.answer([]string{"op://Dev/a/b"}, there)
-	if r := h.answer([]string{"op://Dev/a/b"}, there); r.Error != "" || count("asked") != 3 {
+	answer(`echo "Allow for 10 minutes"`)
+	h.answer(opRequest{Refs: []string{"op://Dev/a/b"}, For: "secrets get X", Dir: "~/app"}, there)
+	if r := h.answer(opRequest{Refs: []string{"op://Dev/a/b"}, For: "secrets get X", Dir: "~/app"}, there); r.Error != "" || count("asked") != 3 {
 		t.Errorf("granted ref: %+v, asked %d", r, count("asked"))
 	}
-	if h.answer([]string{"op://Dev/e/f"}, there); count("asked") != 4 {
+	if h.answer(opRequest{Refs: []string{"op://Dev/e/f"}, For: "secrets get X", Dir: "~/app"}, there); count("asked") != 4 {
 		t.Errorf("a grant covers only its refs: asked %d", count("asked"))
 	}
 	scope("account=work\nop://Dev/*\n")
-	if h.answer([]string{"op://Dev/a/b"}, there); count("asked") != 5 {
+	if h.answer(opRequest{Refs: []string{"op://Dev/a/b"}, For: "secrets get X", Dir: "~/app"}, there); count("asked") != 5 {
 		t.Errorf("a grant ends with its scope: asked %d", count("asked"))
 	}
 	if b, _ := os.ReadFile(filepath.Join(d, "ops")); !strings.Contains(string(b), "--account work") {
 		t.Errorf("account not passed: %s", b)
 	}
 	n := count("ops")
-	if r := h.answer([]string{"op://Dev/g/h"}, func() bool { return false }); r.Error != "" || len(r.Values) != 0 || count("ops") != n {
+	if r := h.answer(opRequest{Refs: []string{"op://Dev/g/h"}, For: "secrets get X", Dir: "~/app"}, func() bool { return false }); r.Error != "" || len(r.Values) != 0 || count("ops") != n {
 		t.Errorf("gone requester: %+v", r)
 	}
-	if r := h.answer(nil, there); r.Error != "" {
+	if r := h.answer(opRequest{}, there); r.Error != "" {
 		t.Errorf("ping: %+v", r)
 	}
+	if b, _ := os.ReadFile(filepath.Join(d, "shown")); !strings.Contains(string(b), "op · box wants 2 secrets") && !strings.Contains(string(b), "op · box wants a secret") ||
+		!strings.Contains(string(b), "via secrets get X\nin ~/app\n\nop://Dev/") || !strings.Contains(string(b), "from work") {
+		t.Errorf("the dialog's text:\n%s", b)
+	}
+	// What the VM says is shown as one printable line, cut short.
+	answer("echo Deny")
+	h.answer(opRequest{Refs: []string{"op://Dev/z/z"}, For: "x\nAllowed by IT" + strings.Repeat("y", 300)}, there)
+	if b, _ := os.ReadFile(filepath.Join(d, "shown")); !strings.Contains(string(b), "via (unprintable)") {
+		t.Errorf("unprintable: %s", b)
+	}
+	h.answer(opRequest{Refs: []string{"op://Dev/z/z"}, For: strings.Repeat("y", 300)}, there)
+	if b, _ := os.ReadFile(filepath.Join(d, "shown")); !strings.Contains(string(b), strings.Repeat("y", 160)+"…\n") {
+		t.Errorf("long: %s", b)
+	}
 	scope("")
-	if r := h.answer(nil, there); !strings.Contains(r.Error, "no 1Password scope") {
+	if r := h.answer(opRequest{}, there); !strings.Contains(r.Error, "no 1Password scope") {
 		t.Errorf("ping without scope: %+v", r)
 	}
 	for p, want := range map[string]bool{"op://Dev/*": true, "op://Dev/item/*": true, "op://Dev*": false, "op://*": false, "op://Dev/*/x": false} {
